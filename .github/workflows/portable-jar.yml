@@ -1,0 +1,81 @@
+name: Portable Java library
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: go test ./...
+      - name: Build JAR from release checkout
+        shell: bash
+        run: |
+          set -o pipefail
+          version="$GITHUB_SHA"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version="$GITHUB_REF_NAME"; fi
+          mkdir -p java/build
+          python3 java/build.py --version "$version" | tee java/build/sizes.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-library
+          path: java/build/
+
+  acceptance:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: microsoft
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable-library
+          path: java/build
+      - shell: bash
+        run: |
+          set -o pipefail
+          python java/test/acceptance.py java/build/hclconfig.jar | tee timings.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: timings-${{ matrix.runner }}
+          path: timings.txt
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: acceptance
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for file in artifacts/timings-*/timings.txt; do
+            echo "$file"
+            cat "$file"
+          done > timings.txt
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
+          gh release upload "$GITHUB_REF_NAME" artifacts/portable-library/hclconfig.jar artifacts/portable-library/sizes.txt timings.txt --repo "$GITHUB_REPOSITORY" --clobber

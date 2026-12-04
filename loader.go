@@ -54,20 +54,12 @@ func Load(src []byte, filename string, dst interface{}, opts ...Option) error {
 	}
 
 	// 1. Parse
-	parser := hclparse.NewParser()
-	file, diags := parser.ParseHCL(src, filename)
+	body, diags := parseBody(src, filename)
 	if diags.HasErrors() {
 		return &DiagnosticsError{Diags: diags}
 	}
-
-	body := file.Body
-
-	// 2. Build full schema: user blocks + all top-level attributes (struct + free variables)
 	schema, _ := gohcl.ImpliedBodySchema(dst)
-	syntaxBody, ok := body.(*hclsyntax.Body)
-	if !ok {
-		return fmt.Errorf("unexpected body type %T; expected *hclsyntax.Body", body)
-	}
+	syntaxBody := body
 
 	// Resolve secret sentinels (CIPHER["..."] / PLAIN["..."]) before evaluation.
 	key := o.encryptionKey
@@ -396,4 +388,12 @@ func schemaHasAttr(schema *hcl.BodySchema, name string) bool {
 		}
 	}
 	return false
+}
+
+func parseBody(src []byte, filename string) (*hclsyntax.Body, hcl.Diagnostics) {
+	file, diags := hclparse.NewParser().ParseHCL(src, filename)
+	if diags.HasErrors() {
+		return nil, diags
+	}
+	return file.Body.(*hclsyntax.Body), diags
 }

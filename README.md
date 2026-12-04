@@ -356,3 +356,51 @@ if errors.As(err, &diagErr) {
 ## License
 
 MIT
+
+## Export a document
+
+`hclconfig read app.hcl` prints JSON. Use `--format yaml` or `--format properties` before the path to select another encoding. The reader evaluates the entire document, including top-level helper variables and references. Set `HCLCONFIG_KEY` as for typed Go loading. **Successful exports can contain plaintext secrets.** Evaluation failures leave stdout empty and report a diagnostic on stderr.
+
+JSON and YAML group blocks by type and then by successive labels. Each complete label path holds an array of bodies in source order, even for one block. For example, two `service "api"` blocks become `{"service":{"api":[{"port":8080},{"port":8081}]}}`. Unlabeled groups are arrays. In a mixed group, unlabeled bodies go under `$unlabeled`. When one label path is a prefix of another, the shorter path's bodies go under `$blocks`. A literal label beginning with `$` gets an extra leading `$`. An attribute and block type in the same body must have different names.
+
+Properties use dotted paths and zero-based indexes, for example `service.api[0].port=8080` and `service.api[1].port=8081`. Each path also gets a short alias that omits all zero indexes belonging to labeled blocks, such as `service.api.port=8080`. Ordinary arrays and unlabeled blocks keep their indexes. Keys containing path punctuation or whitespace, and empty keys, use quoted bracket segments such as `service["api.v1"][0].port`. Entries use Java properties escaping and are sorted by key. Values are strings, including `null`, `[]`, and `{}` for null, empty arrays, and empty objects.
+
+## Java 17 and later
+
+Add the release asset `hclconfig.jar` to your classpath. For example, put it in `libs/` and add `implementation(files("libs/hclconfig.jar"))` to your Gradle dependencies. The JAR bundles the reader for Linux, macOS, and Windows on x64 and ARM64.
+
+```java
+import io.github.casterzip.hclconfig.HclConfig;
+import io.github.casterzip.hclconfig.HclConfig.Format;
+import java.io.StringReader;
+import java.nio.file.Path;
+import java.util.Properties;
+
+// Inside your application
+Path path = Path.of("app.hcl");
+String json = HclConfig.read(path);
+String yaml = HclConfig.read(path, Format.YAML);
+String text = HclConfig.read(path, Format.PROPERTIES);
+Properties properties = new Properties();
+properties.load(new StringReader(text));
+String port = properties.getProperty("service.api.port");
+```
+
+The Java API returns text decoded from UTF-8. The first read installs the host executable under `~/.hclconfig/<version>/<platform>/`. Subsequent reads check its SHA-256 digest and reuse it. Call `HclConfig.read(path, format, new HclConfig.Options(executablePath, encryptionKey))` to select a separately installed executable or supply a key. Either option can be null. The default key comes from the child process environment.
+
+### Building and testing the JAR
+
+Run from the repository root with mise. It manages the Python version used by the build script.
+
+```sh
+mise install
+mise run test
+mise run compile
+mise run package
+```
+
+`mise run test` runs the Go suite and Java acceptance tests. Use `mise run test:go` or `mise run test:java` to run one suite. The Java task builds the portable JAR before running acceptance.
+
+`mise run compile` writes the host executable under `cmd/hclconfig/`. `mise run package` writes `java/build/hclconfig.jar` with version `dev` by default. To set a release version, run `mise run package -- --version v1.2.3`. The same packaging script can run directly with Go, a JDK 17 or later, and Python 3.
+
+The release workflow tests the packaged artifact on all six native runners before attaching it to a version tag's GitHub release. Its size report lists the JAR and executable sizes. The timings report measures the first Java read in fresh JVMs with empty and populated caches.

@@ -1,0 +1,30 @@
+[tools]
+go = "1.23"
+python = "3.13"
+
+[tasks.compile]
+description = "Build the host hclconfig CLI"
+run = "go build -o ./cmd/hclconfig/ ./cmd/hclconfig"
+
+[tasks.package]
+description = "Build the portable Java JAR"
+run = "python3 java/build.py"
+
+[tasks.package.tools]
+java = "25"
+
+[tasks.test]
+description = "Run all Go and Java tests"
+depends = ["test:go", "test:java"]
+
+[tasks."test:go"]
+description = "Run the Go test suite"
+run = "go test ./..."
+
+[tasks."test:java"]
+description = "Build the JAR and run Java acceptance tests"
+depends = ["package"]
+run = "python3 java/test/acceptance.py java/build/hclconfig.jar"
+
+[tasks."test:java".tools]
+java = "25"

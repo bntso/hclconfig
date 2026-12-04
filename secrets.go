@@ -25,7 +25,7 @@ const SentinelPlain = "PLAIN"
 // CIPHER references are present but no key is configured.
 func resolveCipherSentinel(body *hclsyntax.Body, key string) (cty.Value, error) {
 	if plainKeys := extractIndexKeys(body, SentinelPlain); len(plainKeys) > 0 {
-		return cty.NilVal, fmt.Errorf("PLAIN[\"...\"] sentinel found in config: this looks like an `hclconfig edit` tempfile, not an at-rest config. Run `hclconfig edit` to manage secrets")
+		return cty.NilVal, fmt.Errorf("%s: PLAIN[\"...\"] sentinel found in config: this looks like an `hclconfig edit` tempfile, not an at-rest config. Run `hclconfig edit` to manage secrets", plainKeys[0].location.String())
 	}
 
 	cipherKeys := extractIndexKeys(body, SentinelCipher)
@@ -33,30 +33,35 @@ func resolveCipherSentinel(body *hclsyntax.Body, key string) (cty.Value, error) 
 		return cty.NilVal, nil
 	}
 	if key == "" {
-		return cty.NilVal, fmt.Errorf("CIPHER[\"...\"] sentinel found but no encryption key configured (set HCLCONFIG_KEY or use WithEncryptionKey)")
+		return cty.NilVal, fmt.Errorf("%s: CIPHER[\"...\"] sentinel found but no encryption key configured (set HCLCONFIG_KEY or use WithEncryptionKey)", cipherKeys[0].location.String())
 	}
 
 	m := make(map[string]cty.Value, len(cipherKeys))
 	for _, ct := range cipherKeys {
-		pt, err := Decrypt(ct, key)
+		pt, err := Decrypt(ct.key, key)
 		if err != nil {
-			return cty.NilVal, fmt.Errorf("decrypting CIPHER[%q]: %w", ct, err)
+			return cty.NilVal, fmt.Errorf("%s: error decrypting CIPHER value (check HCLCONFIG_KEY)", ct.location.String())
 		}
-		m[ct] = cty.StringVal(pt)
+		m[ct.key] = cty.StringVal(pt)
 	}
 	return cty.MapVal(m), nil
+}
+
+type sentinelReference struct {
+	key      string
+	location hcl.Range
 }
 
 // extractIndexKeys walks all expressions in body and returns the literal string
 // keys used in NAME["..."] traversals (i.e. ScopeTraversalExpr with root NAME
 // and a string-typed TraverseIndex step).
-func extractIndexKeys(body *hclsyntax.Body, name string) []string {
-	var keys []string
+func extractIndexKeys(body *hclsyntax.Body, name string) []sentinelReference {
+	var keys []sentinelReference
 	seen := make(map[string]bool)
-	add := func(k string) {
+	add := func(k string, r hcl.Range) {
 		if !seen[k] {
 			seen[k] = true
-			keys = append(keys, k)
+			keys = append(keys, sentinelReference{k, r})
 		}
 	}
 	walkBodyExpressions(body, func(expr hclsyntax.Expression) {
@@ -72,7 +77,7 @@ func extractIndexKeys(body *hclsyntax.Body, name string) []string {
 		if !ok || idx.Key.Type() != cty.String {
 			return
 		}
-		add(idx.Key.AsString())
+		add(idx.Key.AsString(), t.Range())
 	})
 	return keys
 }

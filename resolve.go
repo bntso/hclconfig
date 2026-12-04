@@ -3,6 +3,7 @@ package hclconfig
 import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
 )
 
 // blockInfo holds metadata about a block or top-level attribute for dependency analysis.
@@ -97,28 +98,33 @@ func addDependency(deps map[string]map[string]bool, fromKey string, traversal hc
 		return
 	}
 
-	// Check if it references a specific label: e.g. service.api.port
-	// The traversal would be: root="service", then GetAttr "api", then GetAttr "port"
-	targetKey := root
+	// A literal label selects one node. A reference to the entire collection
+	// depends on every block of that type, including forward references.
+	var label string
 	if len(traversal) > 1 {
-		if attr, ok := traversal[1].(hcl.TraverseAttr); ok {
-			// Check if there's a labeled block with this label
-			for _, bi := range blockInfos {
-				if bi.typeName == root && bi.label == attr.Name {
-					targetKey = bi.key()
-					break
-				}
+		switch step := traversal[1].(type) {
+		case hcl.TraverseAttr:
+			label = step.Name
+		case hcl.TraverseIndex:
+			if step.Key.Type() == cty.String {
+				label = step.Key.AsString()
 			}
 		}
 	}
-
-	// Don't add self-dependency
-	if targetKey != fromKey {
-		if deps[fromKey] == nil {
-			deps[fromKey] = make(map[string]bool)
+	if label != "" {
+		for _, bi := range blockInfos {
+			if bi.typeName == root && bi.label == label {
+				deps[fromKey][bi.key()] = true
+				return
+			}
 		}
-		deps[fromKey][targetKey] = true
 	}
+	for _, bi := range blockInfos {
+		if bi.typeName == root {
+			deps[fromKey][bi.key()] = true
+		}
+	}
+
 }
 
 // topoSort performs a topological sort using Kahn's algorithm.
