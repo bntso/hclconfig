@@ -2,11 +2,29 @@
 
 A Go library that parses HCL configuration files with **cross-block and cross-attribute variable resolution**, a built-in `env()` function, and **transparent secret decryption** via the `CIPHER["..."]` sentinel. Define your config schema as Go structs with `hcl` struct tags — the library handles dependency-aware ordered decoding so that `${database.host}` in one block or `${myvar}` in an attribute resolves automatically.
 
-## Install
+## Install the Go library
 
 ```bash
 go get github.com/caster-zip/hclconfig@v0.6.1
 ```
+
+## Install the CLI
+
+On Linux or macOS, run this in Bash to install the latest stable release into `~/.local/bin`.
+
+```bash
+installer=$(curl -fsSL https://raw.githubusercontent.com/bntso/hclconfig/main/scripts/install.sh) && bash -c "$installer"
+```
+
+If needed, add `export PATH="$HOME/.local/bin:$PATH"` to your shell startup file.
+
+On Windows, run this in PowerShell to install the latest stable release into `%LOCALAPPDATA%\hclconfig` and add it to your user PATH.
+
+```powershell
+Invoke-RestMethod https://raw.githubusercontent.com/bntso/hclconfig/main/scripts/install.ps1 | Invoke-Expression
+```
+
+Both installers select x64 or ARM64 automatically. Run `hclconfig read --help` to check the installation. For a specific version, download the archive for your OS and architecture, extract it, and put the executable on your PATH. The archives and `SHA256SUMS` are available on [GitHub Releases](https://github.com/bntso/hclconfig/releases).
 
 ## Usage
 
@@ -367,7 +385,7 @@ Properties use dotted paths and zero-based indexes, for example `service.api[0].
 
 ## Java 17 and later
 
-Add the release asset `hclconfig.jar` to your classpath. For example, put it in `libs/` and add `implementation(files("libs/hclconfig.jar"))` to your Gradle dependencies. The JAR bundles the reader for Linux, macOS, and Windows on x64 and ARM64.
+The JAR bundles the reader for Linux, macOS, and Windows on x64 and ARM64. Download `hclconfig.jar` from [GitHub Releases](https://github.com/bntso/hclconfig/releases) and add it to your classpath, or use the Maven repository below.
 
 ```java
 import io.github.casterzip.hclconfig.HclConfig;
@@ -388,6 +406,36 @@ String port = properties.getProperty("service.api.port");
 
 The Java API returns text decoded from UTF-8. The first read installs the host executable under `~/.hclconfig/<version>/<platform>/`. Subsequent reads check its SHA-256 digest and reuse it. Call `HclConfig.read(path, format, new HclConfig.Options(executablePath, encryptionKey))` to select a separately installed executable or supply a key. Either option can be null. The default key comes from the child process environment.
 
+### Maven repository
+
+Add the GitHub Packages repository and the dependency to your project's `pom.xml`. Replace `X.Y.Z` with a published version, dropping the tag's leading `v`.
+
+```xml
+<repositories>
+  <repository>
+    <id>github-hclconfig</id>
+    <url>https://maven.pkg.github.com/bntso/hclconfig</url>
+  </repository>
+</repositories>
+<dependencies>
+  <dependency>
+    <groupId>io.github.bntso</groupId>
+    <artifactId>hclconfig</artifactId>
+    <version>X.Y.Z</version>
+  </dependency>
+</dependencies>
+```
+
+GitHub Packages requires authentication for Maven downloads. Set `GITHUB_ACTOR` to your GitHub username and `GITHUB_TOKEN` to a classic personal access token with `read:packages`. Add this server entry under `<servers>` in `~/.m2/settings.xml`. [GitHub Packages authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-apache-maven-registry#authenticating-to-github-packages)
+
+```xml
+<server>
+  <id>github-hclconfig</id>
+  <username>${env.GITHUB_ACTOR}</username>
+  <password>${env.GITHUB_TOKEN}</password>
+</server>
+```
+
 ### Building and testing the JAR
 
 Run from the repository root with mise. It manages the Python version used by the build script.
@@ -403,4 +451,4 @@ mise run package
 
 `mise run compile` writes the host executable under `cmd/hclconfig/`. `mise run package` writes `java/build/hclconfig.jar` with version `dev` by default. To set a release version, run `mise run package -- --version v1.2.3`. The same packaging script can run directly with Go, a JDK 17 or later, and Python 3.
 
-The release workflow tests the packaged artifact on all six native runners before attaching it to a version tag's GitHub release. Its size report lists the JAR and executable sizes. The timings report measures the first Java read in fresh JVMs with empty and populated caches.
+GitHub Actions runs the Go suite and Java acceptance tests on pull requests and pushes to `main`. To release, push a version tag such as `vX.Y.Z` from a commit containing the workflow. After the JAR passes acceptance on all six native runners, the workflow publishes it and the CLI archives to GitHub Releases and deploys the JAR to GitHub Packages. Tags such as `vX.Y.Z-rc.1` create prereleases.

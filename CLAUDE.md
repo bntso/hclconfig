@@ -26,7 +26,7 @@ go run ./cmd/hclconfig genkey
 go run ./examples/basic
 ```
 
-There is no Makefile, linter config, or CI pipeline. Standard `go build`/`go test` tooling only.
+The GitHub Actions workflow runs Go tests and Java acceptance tests. Version tags also publish the portable JAR and CLI archives to GitHub Releases and the JAR to GitHub Packages.
 
 ## Architecture
 
