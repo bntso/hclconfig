@@ -451,4 +451,8 @@ mise run package
 
 `mise run compile` writes the host executable under `cmd/hclconfig/`. `mise run package` writes `java/build/hclconfig.jar` with version `dev` by default. To set a release version, run `mise run package -- --version v1.2.3`. The same packaging script can run directly with Go, a JDK 17 or later, and Python 3.
 
-GitHub Actions runs the Go suite and Java acceptance tests on pull requests and pushes to `main`. To release, push a version tag such as `vX.Y.Z` from a commit containing the workflow. After the JAR passes acceptance on all six native runners, the workflow publishes it and the CLI archives to GitHub Releases and deploys the JAR to GitHub Packages. Tags such as `vX.Y.Z-rc.1` create prereleases.
+GitHub Actions runs the Go suite and Java acceptance tests on pull requests, manual runs, and pushes to `main`. Each push to `main`, including a merged pull request, publishes a stable release after all six native runners pass acceptance. The workflow reads the major and minor numbers from `VERSION` at the tested commit. It takes the highest patch number among stable tags in that series and adds one. A series with no stable tags starts at patch zero. For example, if `VERSION` contains `0.6` and the highest stable tag is `v0.6.1`, the next release is `v0.6.2`.
+
+For a minor or major release, change `VERSION` in a pull request. Changing it to `0.7` starts at `v0.7.0`, and changing it to `1.0` starts at `v1.0.0`. The workflow rejects a new release series older than the highest stable tag. Rerunning publication for an already tagged commit reuses its release version.
+
+The workflow tags the tested commit, publishes the JAR, CLI archives, checksums, and reports to GitHub Releases, then deploys that same JAR to GitHub Packages. The Maven version drops the tag's leading `v`.

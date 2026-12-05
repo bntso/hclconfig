@@ -4,7 +4,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    tags: ['v[0-9]*']
+
+concurrency:
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'portable-jar-main-release' || format('portable-jar-ci-{0}', github.run_id) }}
+  queue: max
 
 permissions:
   contents: read
@@ -12,20 +15,33 @@ permissions:
 jobs:
   package:
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '0' || '1' }}
           persist-credentials: false
       - uses: jdx/mise-action@v5
         with:
           install: false
           cache: false
       - run: mise run test:go
+      - name: Select release version
+        id: version
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          tag="$(mise exec -- python .github/release-version.py "$GITHUB_SHA")"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
       - run: mise run package:ci
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
       - uses: actions/upload-artifact@v4
         with:
           name: portable-library
           path: java/build/
+          overwrite: true
 
   acceptance:
     needs: package
@@ -37,6 +53,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: jdx/mise-action@v5
         with:
@@ -54,16 +71,19 @@ jobs:
         with:
           name: timings-${{ matrix.runner }}
           path: timings.txt
+          overwrite: true
 
   release:
-    if: github.ref_type == 'tag'
-    needs: acceptance
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [package, acceptance]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: jdx/mise-action@v5
         with:
@@ -76,11 +96,12 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.package.outputs.tag }}
         run: mise run release:github
 
   maven:
-    if: github.ref_type == 'tag'
-    needs: acceptance
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [package, release]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -88,16 +109,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: jdx/mise-action@v5
         with:
           install: false
           cache: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: portable-library
-          path: java/build
       - name: Publish JAR to GitHub Packages
         env:
+          GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.package.outputs.tag }}
         run: mise run release:maven
