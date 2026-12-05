@@ -8,10 +8,10 @@ run = "go build -o ./cmd/hclconfig/ ./cmd/hclconfig"
 
 [tasks.package]
 description = "Build the portable Java JAR"
-run = "python3 java/build.py"
+run = "python java/build.py"
 
 [tasks.package.tools]
-java = "25"
+java = "microsoft-17.0"
 
 [tasks.test]
 description = "Run all Go and Java tests"
@@ -24,7 +24,81 @@ run = "go test ./..."
 [tasks."test:java"]
 description = "Build the JAR and run Java acceptance tests"
 depends = ["package"]
-run = "python3 java/test/acceptance.py java/build/hclconfig.jar"
+depends_post = ["test:jar"]
 
-[tasks."test:java".tools]
-java = "25"
+[tasks."test:jar"]
+description = "Run Java acceptance tests against the existing portable JAR"
+tools = { java = "microsoft-17.0" }
+run = "python java/test/acceptance.py java/build/hclconfig.jar"
+
+[tasks."package:ci"]
+description = "Build the portable JAR with the GitHub revision and record asset sizes"
+tools = { java = "microsoft-17.0" }
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+version="$GITHUB_SHA"
+if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+  version="$GITHUB_REF_NAME"
+  if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+    echo "Expected a version tag such as v1.2.3 or v1.2.3-rc.1" >&2
+    exit 1
+  fi
+fi
+mkdir -p java/build
+python java/build.py --version "$version" | tee java/build/sizes.txt
+'''
+
+[tasks."release:assets"]
+description = "Prepare release archives, checksums, and test reports"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p release
+cp artifacts/portable-library/{hclconfig.jar,sizes.txt} release/
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64 windows-arm64; do
+  if [[ "$platform" == windows-* ]]; then
+    unzip -p release/hclconfig.jar "native/$platform/hclconfig.exe" > "$stage/hclconfig.exe"
+    python -m zipfile -c "release/hclconfig-$platform.zip" "$stage/hclconfig.exe"
+  else
+    unzip -p release/hclconfig.jar "native/$platform/hclconfig" > "$stage/hclconfig"
+    chmod +x "$stage/hclconfig"
+    tar -czf "release/hclconfig-$platform.tar.gz" -C "$stage" hclconfig
+  fi
+done
+for file in artifacts/timings-*/timings.txt; do
+  printf '%s\n' "$file"
+  cat "$file"
+done > release/timings.txt
+(cd release && sha256sum hclconfig* > SHA256SUMS)
+'''
+
+[tasks."release:github"]
+description = "Publish assets to GitHub Releases"
+tools = { gh = "2" }
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+  gh release upload "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --clobber
+else
+  flags=()
+  if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+  gh release create "$GITHUB_REF_NAME" release/* --verify-tag --generate-notes \
+    --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+fi
+'''
+
+[tasks."release:maven"]
+description = "Publish the portable JAR to GitHub Packages"
+tools = { java = "microsoft-17.0", maven = "3.9" }
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+mvn --batch-mode --settings .github/maven-settings.xml org.apache.maven.plugins:maven-deploy-plugin:3.1.4:deploy-file \
+  -DrepositoryId=github -Durl="https://maven.pkg.github.com/${GITHUB_REPOSITORY,,}" \
+  -DgroupId=io.github.bntso -DartifactId=hclconfig -Dversion="${GITHUB_REF_NAME#v}" \
+  -Dpackaging=jar -Dfile=java/build/hclconfig.jar
+'''

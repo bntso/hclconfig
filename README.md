@@ -438,7 +438,7 @@ GitHub Packages requires authentication for Maven downloads. Set `GITHUB_ACTOR` 
 
 ### Building and testing the JAR
 
-Run from the repository root with mise. It manages the Python version used by the build script.
+Run from the repository root with Mise. It manages Go, Python, and the Java 17 JDK used for packaging and acceptance tests. GitHub Actions runs the same Mise tasks for Go tests and for Java acceptance against the packaged JAR.
 
 ```sh
 mise install

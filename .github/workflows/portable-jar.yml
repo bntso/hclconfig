@@ -16,28 +16,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: jdx/mise-action@v5
         with:
-          go-version-file: go.mod
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - run: go test ./...
-      - name: Build portable JAR
-        shell: bash
-        run: |
-          set -o pipefail
-          version="$GITHUB_SHA"
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version="$GITHUB_REF_NAME"
-            if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
-              echo "Expected a version tag such as v1.2.3 or v1.2.3-rc.1" >&2
-              exit 1
-            fi
-          fi
-          mkdir -p java/build
-          python3 java/build.py --version "$version" | tee java/build/sizes.txt
+          install: false
+          cache: false
+      - run: mise run test:go
+      - run: mise run package:ci
       - uses: actions/upload-artifact@v4
         with:
           name: portable-library
@@ -54,17 +38,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: jdx/mise-action@v5
         with:
-          distribution: microsoft
-          java-version: '17'
+          install: false
+          cache: false
       - uses: actions/download-artifact@v4
         with:
           name: portable-library
           path: java/build
       - shell: pwsh
         run: |
-          python java/test/acceptance.py java/build/hclconfig.jar | Tee-Object -FilePath timings.txt
+          mise run test:jar | Tee-Object -FilePath timings.txt
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         with:
@@ -78,40 +62,21 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+          cache: false
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Prepare release assets
-        run: |
-          mkdir -p release
-          cp artifacts/portable-library/{hclconfig.jar,sizes.txt} release/
-          for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64 windows-arm64; do
-            if [[ "$platform" == windows-* ]]; then
-              unzip -p release/hclconfig.jar "native/$platform/hclconfig.exe" > hclconfig.exe
-              python3 -m zipfile -c "release/hclconfig-$platform.zip" hclconfig.exe
-            else
-              unzip -p release/hclconfig.jar "native/$platform/hclconfig" > hclconfig
-              chmod +x hclconfig
-              tar -czf "release/hclconfig-$platform.tar.gz" hclconfig
-            fi
-          done
-          for file in artifacts/timings-*/timings.txt; do
-            printf '%s\n' "$file"
-            cat "$file"
-          done > release/timings.txt
-          (cd release && sha256sum hclconfig* > SHA256SUMS)
+      - run: mise run release:assets
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null; then
-            gh release upload "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            flags=()
-            if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
-            gh release create "$GITHUB_REF_NAME" release/* --verify-tag --generate-notes \
-              --repo "$GITHUB_REPOSITORY" "${flags[@]}"
-          fi
+        run: mise run release:github
 
   maven:
     if: github.ref_type == 'tag'
@@ -121,19 +86,18 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
         with:
-          distribution: temurin
-          java-version: '17'
-          server-id: github
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+          cache: false
       - uses: actions/download-artifact@v4
         with:
           name: portable-library
+          path: java/build
       - name: Publish JAR to GitHub Packages
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          mvn --batch-mode org.apache.maven.plugins:maven-deploy-plugin:3.1.4:deploy-file \
-            -DrepositoryId=github -Durl="https://maven.pkg.github.com/${GITHUB_REPOSITORY,,}" \
-            -DgroupId=io.github.bntso -DartifactId=hclconfig -Dversion="${GITHUB_REF_NAME#v}" \
-            -Dpackaging=jar -Dfile=hclconfig.jar
+        run: mise run release:maven
