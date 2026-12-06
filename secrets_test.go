@@ -219,24 +219,34 @@ app {
 	}
 }
 
-func TestLoad_Plain_ErrorsAtLoadTime(t *testing.T) {
-	src := []byte(`
+func TestLoad_RejectsEditMarkers(t *testing.T) {
+	for _, tc := range []struct {
+		marker  string
+		message string
+	}{
+		{SentinelSecret, "SECRET marker is only allowed"},
+		{SentinelPlain, "rename it to SECRET"},
+	} {
+		t.Run(tc.marker, func(t *testing.T) {
+			src := []byte(`
 db {
   host     = "x"
-  password = PLAIN["leaked-secret"]
+  password = ` + tc.marker + `["leaked-secret"]
 }
 app {
   db_url   = ""
   api_keys = []
 }
 `)
-	var cfg CipherTestConfig
-	err := Load(src, "test.hcl", &cfg)
-	if err == nil {
-		t.Fatal("expected error for PLAIN sentinel at load time")
-	}
-	if !strings.Contains(err.Error(), "PLAIN") {
-		t.Errorf("expected PLAIN-related error, got: %v", err)
+			var cfg CipherTestConfig
+			err := Load(src, "test.hcl", &cfg)
+			if err == nil || !strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("expected %q, got: %v", tc.message, err)
+			}
+			if strings.Contains(err.Error(), "leaked-secret") {
+				t.Error("diagnostic exposed the secret")
+			}
+		})
 	}
 }
 

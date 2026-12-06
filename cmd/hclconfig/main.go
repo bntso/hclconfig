@@ -62,7 +62,7 @@ Commands:
   genkey                          Generate a new encryption key
   encrypt [options] <plaintext>   Encrypt a secret and output a CIPHER[...] snippet
   decrypt [options] <ciphertext>  Decrypt an encrypted value
-  edit <file>                     Edit a config in $EDITOR with secrets transparently decrypted
+  edit <file>                     Edit secrets in $EDITOR as SECRET["..."]; save them as CIPHER["..."]
   migrate <file>                  Rewrite legacy decrypt(...) calls to CIPHER["..."]
   rekey <file>                    Re-encrypt all CIPHER values with a new key (-old-key, -new-key)
 
@@ -138,8 +138,8 @@ func cmdDecrypt(args []string) {
 // cipherRE matches CIPHER["base64"] in source text. Base64 alphabet only.
 var cipherRE = regexp.MustCompile(`CIPHER\["([A-Za-z0-9+/=]+)"\]`)
 
-// plainRE matches PLAIN["..."] with Go-style escapes inside the string.
-var plainRE = regexp.MustCompile(`PLAIN\["((?:[^"\\]|\\.)*)"\]`)
+// editMarkerRE matches current and legacy edit markers with Go-style escapes.
+var editMarkerRE = regexp.MustCompile(`\b(SECRET|PLAIN)[ \t]*\[[ \t]*("(?:[^"\\]|\\.)*")[ \t]*\]`)
 
 // legacyDecryptRE matches decrypt("base64", env("...")) or decrypt("base64", "...") for migration.
 var legacyDecryptRE = regexp.MustCompile(`decrypt\(\s*"([A-Za-z0-9+/=]+)"\s*,\s*(?:env\("[^"]*"\)|"[^"]*")\s*\)`)
@@ -147,6 +147,11 @@ var legacyDecryptRE = regexp.MustCompile(`decrypt\(\s*"([A-Za-z0-9+/=]+)"\s*,\s*
 func cmdEdit(args []string) {
 	fs := flag.NewFlagSet("edit", flag.ExitOnError)
 	keyFlag := fs.String("key", "", "base64-encoded 256-bit encryption key")
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "Usage: hclconfig edit [options] <file>")
+		fmt.Fprintln(fs.Output(), `Edit or add values as SECRET["..."]. Saving encrypts them as CIPHER["..."].`)
+		fs.PrintDefaults()
+	}
 	fs.Parse(args)
 
 	if fs.NArg() != 1 {
@@ -162,8 +167,8 @@ func cmdEdit(args []string) {
 		os.Exit(1)
 	}
 
-	// CIPHER["..."] -> PLAIN["..."] with Go-quoted plaintext.
-	decrypted, err := rewriteCipherToPlain(src, key)
+	// CIPHER["..."] -> SECRET["..."] with Go-quoted plaintext.
+	decrypted, err := rewriteCipherToSecret(src, key)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error decrypting %s: %v\n", path, err)
 		os.Exit(1)
@@ -211,10 +216,10 @@ func cmdEdit(args []string) {
 		os.Exit(1)
 	}
 
-	// PLAIN["..."] -> CIPHER["..."]
-	reencrypted, err := rewritePlainToCipher(edited, key)
+	// SECRET["..."] -> CIPHER["..."]
+	reencrypted, err := rewriteSecretToCipher(edited, key)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error re-encrypting: %v\n", err)
+		fmt.Fprintf(os.Stderr, "error re-encrypting: %v\nEdit buffer preserved at %q\n", err, tmpPath)
 		os.Exit(1)
 	}
 
@@ -305,7 +310,7 @@ func cmdRekey(args []string) {
 	}
 }
 
-func rewriteCipherToPlain(src []byte, key string) ([]byte, error) {
+func rewriteCipherToSecret(src []byte, key string) ([]byte, error) {
 	var firstErr error
 	out := cipherRE.ReplaceAllFunc(src, func(match []byte) []byte {
 		if firstErr != nil {
@@ -317,22 +322,25 @@ func rewriteCipherToPlain(src []byte, key string) ([]byte, error) {
 			firstErr = fmt.Errorf("decrypting %q: %w", string(sub[1]), err)
 			return match
 		}
-		return []byte("PLAIN[" + strconv.Quote(pt) + "]")
+		return []byte(hclconfig.SentinelSecret + "[" + strconv.Quote(pt) + "]")
 	})
 	return out, firstErr
 }
 
-func rewritePlainToCipher(src []byte, key string) ([]byte, error) {
+func rewriteSecretToCipher(src []byte, key string) ([]byte, error) {
 	var firstErr error
-	out := plainRE.ReplaceAllFunc(src, func(match []byte) []byte {
+	out := editMarkerRE.ReplaceAllFunc(src, func(match []byte) []byte {
 		if firstErr != nil {
 			return match
 		}
-		sub := plainRE.FindSubmatch(match)
-		quoted := `"` + string(sub[1]) + `"`
-		pt, err := strconv.Unquote(quoted)
+		sub := editMarkerRE.FindSubmatch(match)
+		if string(sub[1]) == hclconfig.SentinelPlain {
+			firstErr = fmt.Errorf("legacy PLAIN marker found; rename it to SECRET and save again")
+			return match
+		}
+		pt, err := strconv.Unquote(string(sub[2]))
 		if err != nil {
-			firstErr = fmt.Errorf("parsing PLAIN value %s: %w", quoted, err)
+			firstErr = fmt.Errorf("invalid Go-style quoted string in SECRET marker")
 			return match
 		}
 		ct, err := hclconfig.Encrypt(pt, key)

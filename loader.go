@@ -61,7 +61,7 @@ func Load(src []byte, filename string, dst interface{}, opts ...Option) error {
 	schema, _ := gohcl.ImpliedBodySchema(dst)
 	syntaxBody := body
 
-	// Resolve secret sentinels (CIPHER["..."] / PLAIN["..."]) before evaluation.
+	// Resolve secret sentinels (CIPHER["..."] / SECRET["..."]) before evaluation.
 	key := o.encryptionKey
 	if key == "" {
 		key = envEncryptionKey()

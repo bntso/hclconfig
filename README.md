@@ -180,11 +180,11 @@ database {
 api_keys = [CIPHER["c2VjcmV0MQ..."], CIPHER["c2VjcmV0Mg..."]]
 ```
 
-Secrets are encrypted with AES-256-GCM. The encryption key is kept out of the repo (e.g., in an environment variable or secrets manager). `CIPHER` and `PLAIN` are reserved variable names — don't use them for other purposes.
+Secrets are encrypted with AES-256-GCM. The encryption key is kept out of the repo (e.g., in an environment variable or secrets manager). `CIPHER` and `SECRET` are reserved variable names — don't use them for other purposes.
 
 #### Editing secrets in place
 
-`hclconfig edit <file>` opens your config in `$EDITOR` with every `CIPHER["..."]` decrypted to `PLAIN["..."]` for editing. On save, anything still wrapped in `PLAIN["..."]` is re-encrypted to `CIPHER["..."]`.
+`hclconfig edit <file>` opens your config in `$EDITOR` with every `CIPHER["..."]` decrypted to `SECRET["..."]` for editing. On save, anything still wrapped in `SECRET["..."]` is re-encrypted to `CIPHER["..."]`.
 
 ```bash
 hclconfig edit config.hcl
@@ -195,15 +195,17 @@ Inside the editor you might see:
 ```hcl
 database {
     host     = "localhost"
-    password = PLAIN["my-real-password"]
+    password = SECRET["my-real-password"]
 }
 
-api_keys = [PLAIN["secret-1"], PLAIN["secret-2"]]
+api_keys = [SECRET["secret-1"], SECRET["secret-2"]]
 ```
 
-You can edit existing secrets, add new ones (just write `PLAIN["new-value"]`), or change non-secret config — saving re-encrypts everything still in `PLAIN[...]` form.
+You can edit existing secrets, add new ones (just write `SECRET["new-value"]`), or change non-secret config — saving re-encrypts everything still in `SECRET[...]` form.
 
-The `PLAIN["..."]` content is Go-style quoted (use `\"` for embedded quotes, `\\` for backslashes). The tempfile is created with mode 0600 in the same directory as the original; on shared boxes, ensure that directory is private.
+The `SECRET["..."]` content is Go-style quoted (use `\"` for embedded quotes, `\\` for backslashes). The tempfile is created with mode 0600 in the same directory as the original; on shared boxes, ensure that directory is private.
+
+If you bring changes over from an older edit buffer, rename its `PLAIN["..."]` markers to `SECRET["..."]`. If a legacy marker remains when the editor exits, the CLI aborts the save and prints the path of the preserved buffer so you can recover your edits.
 
 #### CLI tool
 

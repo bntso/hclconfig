@@ -13,19 +13,25 @@ import (
 // `CIPHER["base64-ciphertext"]` evaluates to the decrypted plaintext.
 const SentinelCipher = "CIPHER"
 
-// SentinelPlain is the reserved variable name for plaintext values inside
-// `hclconfig edit` tempfiles. Encountering it during a normal Load is an error
-// (the file is an unencrypted edit tempfile, not a config to be loaded).
+// SentinelSecret is the reserved variable name for plaintext values in edit buffers.
+const SentinelSecret = "SECRET"
+
+// SentinelPlain is the legacy variable name for plaintext values in edit buffers.
+//
+// Deprecated: Use SentinelSecret for new edit buffers.
 const SentinelPlain = "PLAIN"
 
 // resolveCipherSentinel scans body for CIPHER["..."] references, decrypts each
 // ciphertext, and returns a cty.MapVal of ciphertext->plaintext suitable for
 // injection as the CIPHER variable. Returns cty.NilVal if no CIPHER references
-// are found. Returns an error if any PLAIN["..."] reference is found, or if
+// are found. Returns an error if an edit-only sentinel is found, or if
 // CIPHER references are present but no key is configured.
 func resolveCipherSentinel(body *hclsyntax.Body, key string) (cty.Value, error) {
 	if plainKeys := extractIndexKeys(body, SentinelPlain); len(plainKeys) > 0 {
-		return cty.NilVal, fmt.Errorf("%s: PLAIN[\"...\"] sentinel found in config: this looks like an `hclconfig edit` tempfile, not an at-rest config. Run `hclconfig edit` to manage secrets", plainKeys[0].location.String())
+		return cty.NilVal, fmt.Errorf("%s: legacy PLAIN marker found in config; rename it to SECRET in the edit buffer and save with `hclconfig edit`", plainKeys[0].location)
+	}
+	if secretKeys := extractIndexKeys(body, SentinelSecret); len(secretKeys) > 0 {
+		return cty.NilVal, fmt.Errorf("%s: SECRET marker is only allowed in an `hclconfig edit` buffer; save the buffer to encrypt its secrets", secretKeys[0].location)
 	}
 
 	cipherKeys := extractIndexKeys(body, SentinelCipher)

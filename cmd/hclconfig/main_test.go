@@ -18,29 +18,32 @@ db {
 }
 api = CIPHER["` + c2 + `"]
 `)
-	dec, err := rewriteCipherToPlain(src, key)
+	dec, err := rewriteCipherToSecret(src, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(dec), `PLAIN["first"]`) {
-		t.Errorf("expected PLAIN[\"first\"], got: %s", dec)
+	if !strings.Contains(string(dec), `SECRET["first"]`) {
+		t.Errorf("expected SECRET[\"first\"], got: %s", dec)
 	}
-	if !strings.Contains(string(dec), `PLAIN["two with \"quotes\""]`) {
+	if !strings.Contains(string(dec), `SECRET["two with \"quotes\""]`) {
 		t.Errorf("expected escaped quotes preserved, got: %s", dec)
 	}
 
-	enc, err := rewritePlainToCipher(dec, key)
+	enc, err := rewriteSecretToCipher(dec, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Round-trip via decrypt to verify content survived
-	for _, ct := range cipherRE.FindAllSubmatch(enc, -1) {
-		// just confirm parse-back works; we don't compare bytes (nonces differ)
+	want := []string{"first", `two with "quotes"`}
+	matches := cipherRE.FindAllSubmatch(enc, -1)
+	if len(matches) != len(want) {
+		t.Fatalf("expected %d CIPHER markers, got %d", len(want), len(matches))
+	}
+	for i, ct := range matches {
 		pt, err := hclconfig.Decrypt(string(ct[1]), key)
 		if err != nil {
 			t.Fatalf("re-encrypted CIPHER failed to decrypt: %v", err)
 		}
-		if pt != "first" && pt != `two with "quotes"` {
+		if pt != want[i] {
 			t.Errorf("unexpected plaintext after round-trip: %q", pt)
 		}
 	}
@@ -48,8 +51,8 @@ api = CIPHER["` + c2 + `"]
 
 func TestRewritePlainToCipher_NewSecret(t *testing.T) {
 	key, _ := hclconfig.GenerateKey()
-	src := []byte(`new_secret = PLAIN["i added this"]`)
-	out, err := rewritePlainToCipher(src, key)
+	src := []byte(`new_secret = SECRET["i added this"]`)
+	out, err := rewriteSecretToCipher(src, key)
 	if err != nil {
 		t.Fatal(err)
 	}
