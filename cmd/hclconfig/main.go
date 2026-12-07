@@ -20,21 +20,9 @@ func main() {
 
 	switch os.Args[1] {
 	case "read":
-		fs := flag.NewFlagSet("read", flag.ExitOnError)
-		format := fs.String("format", "json", "json, yaml, or properties")
-		fs.Parse(os.Args[2:])
-		if fs.NArg() != 1 {
-			fmt.Fprintln(os.Stderr, "usage: hclconfig read [--format json|yaml|properties] <file>")
-			os.Exit(1)
-		}
-		out, err := hclconfig.ExportFile(fs.Arg(0), *format)
-		if err == nil {
-			_, err = os.Stdout.Write(out)
-		}
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
+		os.Exit(cmdRead(os.Args[2:]))
+	case "run":
+		os.Exit(cmdRun(os.Args[2:]))
 	case "genkey":
 		cmdGenkey()
 	case "encrypt":
@@ -58,7 +46,8 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, `Usage: hclconfig <command> [options]
 
 Commands:
-  read [--format json|yaml|properties] <file> Export evaluated configuration (includes plaintext secrets)
+  run [options] <executable> [args...] Launch an app with resolved configuration
+  read [--resolve] [--format json|yaml|properties] <file> Export evaluated configuration (includes plaintext secrets)
   genkey                          Generate a new encryption key
   encrypt [options] <plaintext>   Encrypt a secret and output a CIPHER[...] snippet
   decrypt [options] <ciphertext>  Decrypt an encrypted value

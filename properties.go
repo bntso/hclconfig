@@ -14,6 +14,10 @@ func encodeProperties(doc map[string]any) []byte {
 		path := propertyPath("", key)
 		flattenProperty(entries, path, path, value)
 	}
+	return encodePropertyEntries(entries)
+}
+
+func encodePropertyEntries(entries map[string]string) []byte {
 	keys := make([]string, 0, len(entries))
 	for key := range entries {
 		keys = append(keys, key)

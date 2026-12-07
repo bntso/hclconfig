@@ -377,6 +377,76 @@ if errors.As(err, &diagErr) {
 
 MIT
 
+## Run an application
+
+```sh
+hclconfig run -c myappconfig.hcl /app/myapp --config '{config}'
+hclconfig run /app/myapp
+hclconfig read --resolve --format properties myappconfig.hcl
+```
+
+Without `-c`, the launcher looks for `myappconfig.hcl` in the current working directory when the executable is named `myapp`. It launches the executable directly with its arguments, working directory, and standard streams and returns its exit status.
+
+File delivery writes JSON to a private temporary directory and sets `CONFIG_FILE` to the absolute path. Every standalone `{config}` argument is replaced with that path. Select `--format yaml` or `--format properties` for a `.yaml` or `.properties` file. Use `--output-dir` to choose the parent of the temporary directory or `--output` to set the exact path. An existing exact path causes startup to fail. The launcher removes its generated file on exit. Use `--delivery env` to pass the settings as environment variables.
+
+### Setting names and precedence
+
+Repeatable `--set path=value` flags take precedence over Consul KV, then environment variables, then local HCL. The local HCL declares the settings and their types. Dependent HCL expressions see the overridden values.
+
+| Setting | Consul key for `myappconfig.hcl` | Environment variable |
+|---|---|---|
+| `database.host` | `config/myapp/database/host` | `DATABASE_HOST` |
+| `database.replicas[0].host` | `config/myapp/database/replicas/0/host` | `DATABASE_REPLICAS_0_HOST` |
+| `worker.api[1].threads` | `config/myapp/worker/api/1/threads` | `WORKER_API_1_THREADS` |
+| `settings["build.id"]` | `config/myapp/settings/build.id` | `SETTINGS_BUILD_ID` |
+
+Paths include block labels and zero-based indexes for list elements and repeated blocks at the same label path. Use bracket quotes for names with dots, spaces, or other path punctuation. For example, pass `--set 'settings["build.id"]=001'` to retain `001` when the HCL default is a string. Environment names are uppercase with underscores between path components, and punctuation becomes underscores. `--env-prefix MYAPP_` prepends `MYAPP_` for both environment input and delivery. Conflicting environment names, ambiguous paths, and unknown CLI or Consul settings fail resolution.
+
+Numbers and booleans use the type of the local value. Strings retain whitespace and leading zeros. An untyped `null` accepts a string. Empty lists and objects accept JSON arrays and objects, respectively. JSON and YAML preserve the exported document structure. Resolved properties use the flat setting paths.
+
+### Consul and launcher settings
+
+```hcl
+consul {
+  addr = "https://consul.example:8501"
+}
+
+hclconfig {
+  delivery = "file"
+  format   = "yaml"
+}
+```
+
+Launcher options resolve from flags, environment, HCL, then defaults. The `consul` and `hclconfig` blocks are consumed during startup. Set the address with `--consul-addr`, `CONSUL_ADDR`, `CONSUL_HTTP_ADDR` as a fallback, or `consul.addr`. Use `--backend local` to force local resolution or `--backend consul` to use Consul with a default address of `http://127.0.0.1:8500`. The default prefix derives from the config filename. Override it with `--consul-prefix`, `CONSUL_PREFIX`, or `consul.prefix`.
+
+Supply a Consul ACL token with `--consul-token`, `--consul-token-file`, `CONSUL_HTTP_TOKEN`, or `CONSUL_HTTP_TOKEN_FILE`. The launcher reads the prefix in a single recursive request and treats a missing prefix as an empty set of overrides. [Consul KV API](https://developer.hashicorp.com/consul/api-docs/kv)
+
+For HCL and whole Consul values written as `CIPHER["..."]`, the launcher looks for its decryption key in `--key` or `--key-file`, then `HCLCONFIG_KEY_FILE`, `HCLCONFIG_KEY`, and finally `/run/secrets/hclconfig_key`. Key file contents are trimmed. Launcher credential variables are removed from the child environment.
+
+With Docker Compose, grant the service a secret named `hclconfig_key` to mount it at that default path. [Docker Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/)
+
+```yaml
+services:
+  myapp:
+    image: myapp
+    command: ["hclconfig", "run", "-c", "/app/myappconfig.hcl", "/app/myapp"]
+    secrets:
+      - hclconfig_key
+
+secrets:
+  hclconfig_key:
+    file: ./hclconfig.key
+```
+
+### Restart replicas with Consul
+
+Start each replica with `--watch`. It polls every five seconds by default. Set `--watch-interval` to a different duration and `--shutdown-timeout` to change the ten-second grace period before the launcher kills a child that has yet to exit.
+
+1. Update the configuration keys, for example `consul kv put config/myapp/database/host db.example.com`.
+2. Publish a fresh token with `consul kv put config/myapp/_restart "$(uuidgen)"`. Change the reserved key with `--consul-restart-key`.
+
+Each replica records the token present at startup. A different nonempty token requests one restart, even if the settings are identical. Editing settings, deleting the restart key, or rewriting the current token leaves the app running. The launcher stages a valid snapshot before stopping the old child. Failed reads and invalid candidates keep the current child running and are retried on later polls. Replicas may restart concurrently, and several tokens published between polls may coalesce. The launcher's Consul token needs read access to the prefix. Local HCL and launcher settings are loaded at startup.
+
 ## Export a document
 
 `hclconfig read app.hcl` prints JSON. Use `--format yaml` or `--format properties` before the path to select another encoding. The reader evaluates the entire document, including top-level helper variables and references. Set `HCLCONFIG_KEY` as for typed Go loading. **Successful exports can contain plaintext secrets.** Evaluation failures leave stdout empty and report a diagnostic on stderr.

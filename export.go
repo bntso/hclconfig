@@ -40,12 +40,19 @@ func ExportFile(path, format string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return encodeDocument(path, format, doc, nil)
+}
+
+func encodeDocument(path, format string, doc map[string]any, flat map[string]string) ([]byte, error) {
 	switch format {
 	case "properties":
+		if flat != nil {
+			return encodePropertyEntries(flat), nil
+		}
 		return encodeProperties(doc), nil
 	case "yaml":
 		return yaml.Marshal(yamlNode(doc))
-	default:
+	case "json":
 		var out bytes.Buffer
 		encoder := json.NewEncoder(&out)
 		encoder.SetIndent("", "  ")
@@ -53,6 +60,8 @@ func ExportFile(path, format string) ([]byte, error) {
 			return nil, fmt.Errorf("%s: cannot serialize document", path)
 		}
 		return out.Bytes(), nil
+	default:
+		return nil, fmt.Errorf("expected format json, yaml, or properties")
 	}
 }
 
@@ -122,7 +131,13 @@ type evaluatedBlock struct {
 	reference cty.Value
 }
 
+type attributeOverride func(*hclsyntax.Body, string, cty.Value) (cty.Value, any, error)
+
 func evaluateRoot(body *hclsyntax.Body, ctx *hcl.EvalContext) (map[string]any, error) {
+	return evaluateDocument(body, ctx, nil)
+}
+
+func evaluateDocument(body *hclsyntax.Body, ctx *hcl.EvalContext, override attributeOverride) (map[string]any, error) {
 	attrs, _ := body.JustAttributes()
 	var blocks []*hcl.Block
 	var infos []blockInfo
@@ -155,7 +170,7 @@ func evaluateRoot(body *hclsyntax.Body, ctx *hcl.EvalContext) (map[string]any, e
 			if d.HasErrors() {
 				return nil, exportDiagnostic(attr.Range.Filename, d, "evaluation failed")
 			}
-			values[key], err = exportAttribute(v, attr.Range.Filename)
+			v, values[key], err = evaluateAttribute(body, key, v, override)
 			if err != nil {
 				return nil, err
 			}
@@ -164,7 +179,7 @@ func evaluateRoot(body *hclsyntax.Body, ctx *hcl.EvalContext) (map[string]any, e
 		}
 		for _, i := range groups[key] {
 			b := body.Blocks[i]
-			doc, ref, err := evaluateNested(b.Body, ctx)
+			doc, ref, err := evaluateNested(b.Body, ctx, override)
 			if err != nil {
 				return nil, err
 			}
@@ -177,13 +192,21 @@ func evaluateRoot(body *hclsyntax.Body, ctx *hcl.EvalContext) (map[string]any, e
 				ready = append(ready, item)
 			}
 		}
-		ctx.Variables[typ] = blockReference(ready)
+		ctx.Variables[typ] = documentBlockReference(ready, override != nil)
 	}
 	addBlockOutput(values, evaluated)
 	return values, nil
 }
 
-func evaluateNested(body *hclsyntax.Body, ctx *hcl.EvalContext) (map[string]any, cty.Value, error) {
+func evaluateAttribute(body *hclsyntax.Body, name string, value cty.Value, override attributeOverride) (cty.Value, any, error) {
+	if override != nil {
+		return override(body, name, value)
+	}
+	decoded, err := exportAttribute(value, body.Range().Filename)
+	return value, decoded, err
+}
+
+func evaluateNested(body *hclsyntax.Body, ctx *hcl.EvalContext, override attributeOverride) (map[string]any, cty.Value, error) {
 	values := map[string]any{}
 	refs := map[string]cty.Value{}
 	for name, a := range body.Attributes {
@@ -191,7 +214,7 @@ func evaluateNested(body *hclsyntax.Body, ctx *hcl.EvalContext) (map[string]any,
 		if d.HasErrors() {
 			return nil, cty.NilVal, exportDiagnostic(a.Range().Filename, d, "evaluation failed")
 		}
-		decoded, err := exportAttribute(v, a.Range().Filename)
+		v, decoded, err := evaluateAttribute(body, name, v, override)
 		if err != nil {
 			return nil, cty.NilVal, err
 		}
@@ -204,7 +227,7 @@ func evaluateNested(body *hclsyntax.Body, ctx *hcl.EvalContext) (map[string]any,
 		if _, ok := values[b.Type]; ok {
 			return nil, cty.NilVal, fmt.Errorf("%s: attribute and block share a name", b.TypeRange.String())
 		}
-		doc, ref, err := evaluateNested(b.Body, ctx)
+		doc, ref, err := evaluateNested(b.Body, ctx, override)
 		if err != nil {
 			return nil, cty.NilVal, err
 		}
@@ -214,9 +237,58 @@ func evaluateNested(body *hclsyntax.Body, ctx *hcl.EvalContext) (map[string]any,
 	}
 	addBlockOutput(values, items)
 	for typ, group := range byType {
-		refs[typ] = blockReference(group)
+		refs[typ] = documentBlockReference(group, override != nil)
 	}
 	return values, cty.ObjectVal(refs), nil
+}
+
+// Resolved references group blocks by their complete label paths and retain
+// the order of repeated declarations at each path.
+func documentBlockReference(items []evaluatedBlock, resolved bool) cty.Value {
+	if !resolved {
+		return blockReference(items)
+	}
+
+	root := &referenceGroup{}
+	for _, item := range items {
+		group := root
+		for _, label := range item.block.Labels {
+			if group.labels == nil {
+				group.labels = map[string]*referenceGroup{}
+			}
+			if group.labels[label] == nil {
+				group.labels[label] = &referenceGroup{}
+			}
+			group = group.labels[label]
+		}
+		group.bodies = append(group.bodies, item.reference)
+	}
+	return root.value()
+}
+
+type referenceGroup struct {
+	labels map[string]*referenceGroup
+	bodies []cty.Value
+}
+
+func (g *referenceGroup) value() cty.Value {
+	if len(g.labels) == 0 {
+		if len(g.bodies) == 1 {
+			return g.bodies[0]
+		}
+		return cty.TupleVal(g.bodies)
+	}
+	refs := map[string]cty.Value{}
+	for label, group := range g.labels {
+		if len(g.bodies) != 0 && strings.HasPrefix(label, "$") {
+			label = "$" + label
+		}
+		refs[label] = group.value()
+	}
+	if len(g.bodies) != 0 {
+		refs["$blocks"] = (&referenceGroup{bodies: g.bodies}).value()
+	}
+	return cty.ObjectVal(refs)
 }
 
 func blockReference(items []evaluatedBlock) cty.Value {
