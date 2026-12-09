@@ -33,9 +33,7 @@ func ExportFile(path, format string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cipher != cty.NilVal {
-		ctx.Variables[SentinelCipher] = cipher
-	}
+	bindCipher(ctx, cipher)
 	doc, err := evaluateRoot(body, ctx)
 	if err != nil {
 		return nil, err

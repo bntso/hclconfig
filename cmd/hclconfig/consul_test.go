@@ -81,7 +81,7 @@ func TestConsulSnapshotAndBootstrap(t *testing.T) {
 				if tc.body != "" {
 					fmt.Fprint(w, tc.body)
 				} else if tc.status == 200 {
-					json.NewEncoder(w).Encode([]fakeKV{{"config/myapp/name", []byte(`CIPHER["` + cipher + `"]`)},
+					json.NewEncoder(w).Encode([]fakeKV{{"config/myapp/name", []byte(`CIPHER("` + cipher + `")`)},
 						{"config/myapp/_restart", []byte("generation")}})
 				}
 			}))

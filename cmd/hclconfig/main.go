@@ -10,6 +10,8 @@ import (
 	"strconv"
 
 	"github.com/caster-zip/hclconfig"
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 )
 
 func main() {
@@ -49,10 +51,10 @@ Commands:
   run [options] <executable> [args...] Launch an app with resolved configuration
   read [--resolve] [--format json|yaml|properties] <file> Export evaluated configuration (includes plaintext secrets)
   genkey                          Generate a new encryption key
-  encrypt [options] <plaintext>   Encrypt a secret and output a CIPHER[...] snippet
+  encrypt [options] <plaintext>   Encrypt a secret and output a CIPHER(...) snippet
   decrypt [options] <ciphertext>  Decrypt an encrypted value
-  edit <file>                     Edit secrets in $EDITOR as SECRET["..."]; save them as CIPHER["..."]
-  migrate <file>                  Rewrite legacy decrypt(...) calls to CIPHER["..."]
+  edit <file>                     Edit secrets in $EDITOR as SECRET("..."); save them as CIPHER("...")
+  migrate <file>                  Rewrite legacy secret syntax to CIPHER("...")
   rekey <file>                    Re-encrypt all CIPHER values with a new key (-old-key, -new-key)
 
 The -key flag is optional for encrypt/decrypt. If omitted, the key is
@@ -99,7 +101,7 @@ func cmdEncrypt(args []string) {
 		os.Exit(1)
 	}
 
-	fmt.Printf("CIPHER[%q]\n", ciphertext)
+	fmt.Printf("CIPHER(%q)\n", ciphertext)
 }
 
 func cmdDecrypt(args []string) {
@@ -124,11 +126,14 @@ func cmdDecrypt(args []string) {
 	fmt.Println(plaintext)
 }
 
-// cipherRE matches CIPHER["base64"] in source text. Base64 alphabet only.
-var cipherRE = regexp.MustCompile(`CIPHER\["([A-Za-z0-9+/=]+)"\]`)
+// Cipher markers contain base64 ciphertext.
+var bracketCipherRE = regexp.MustCompile(`\bCIPHER[ \t]*\[[ \t]*"([A-Za-z0-9+/=]+)"[ \t]*\]`)
+var cipherRE = regexp.MustCompile(`\bCIPHER[ \t]*\([ \t]*"([A-Za-z0-9+/=]+)"[ \t]*\)|` + bracketCipherRE.String())
 
-// editMarkerRE matches current and legacy edit markers with Go-style escapes.
-var editMarkerRE = regexp.MustCompile(`\b(SECRET|PLAIN)[ \t]*\[[ \t]*("(?:[^"\\]|\\.)*")[ \t]*\]`)
+// Edit markers contain Go-style quoted strings.
+const editString = `("(?:[^"\\]|\\.)*")`
+
+var editMarkerRE = regexp.MustCompile(`\b(SECRET|PLAIN)[ \t]*(?:\([ \t]*` + editString + `[ \t]*\)|\[[ \t]*` + editString + `[ \t]*\])`)
 
 // legacyDecryptRE matches decrypt("base64", env("...")) or decrypt("base64", "...") for migration.
 var legacyDecryptRE = regexp.MustCompile(`decrypt\(\s*"([A-Za-z0-9+/=]+)"\s*,\s*(?:env\("[^"]*"\)|"[^"]*")\s*\)`)
@@ -138,7 +143,7 @@ func cmdEdit(args []string) {
 	keyFlag := fs.String("key", "", "base64-encoded 256-bit encryption key")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "Usage: hclconfig edit [options] <file>")
-		fmt.Fprintln(fs.Output(), `Edit or add values as SECRET["..."]. Saving encrypts them as CIPHER["..."].`)
+		fmt.Fprintln(fs.Output(), `Edit or add values as SECRET("..."). Saving encrypts them as CIPHER("...").`)
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
@@ -156,7 +161,7 @@ func cmdEdit(args []string) {
 		os.Exit(1)
 	}
 
-	// CIPHER["..."] -> SECRET["..."] with Go-quoted plaintext.
+	// CIPHER("...") -> SECRET("...") with Go-quoted plaintext.
 	decrypted, err := rewriteCipherToSecret(src, key)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error decrypting %s: %v\n", path, err)
@@ -205,7 +210,7 @@ func cmdEdit(args []string) {
 		os.Exit(1)
 	}
 
-	// SECRET["..."] -> CIPHER["..."]
+	// SECRET("...") -> CIPHER("...")
 	reencrypted, err := rewriteSecretToCipher(edited, key)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error re-encrypting: %v\nEdit buffer preserved at %q\n", err, tmpPath)
@@ -231,14 +236,43 @@ func cmdMigrate(args []string) {
 		fmt.Fprintf(os.Stderr, "error reading %s: %v\n", path, err)
 		os.Exit(1)
 	}
-	out := legacyDecryptRE.ReplaceAllFunc(src, func(match []byte) []byte {
-		sub := legacyDecryptRE.FindSubmatch(match)
-		return []byte(fmt.Sprintf("CIPHER[%q]", string(sub[1])))
-	})
+	out := migrateCipherMarkers(src)
 	if err := atomicWrite(path, out); err != nil {
 		fmt.Fprintf(os.Stderr, "error writing %s: %v\n", path, err)
 		os.Exit(1)
 	}
+}
+
+var migrateBracketRE = regexp.MustCompile("^" + bracketCipherRE.String())
+var migrateDecryptRE = regexp.MustCompile("^" + legacyDecryptRE.String())
+
+func migrateCipherMarkers(src []byte) []byte {
+	tokens, _ := hclsyntax.LexConfig(src, "", hcl.InitialPos)
+	var out []byte
+	last := 0
+	for _, token := range tokens {
+		if token.Type != hclsyntax.TokenIdent || token.Range.Start.Byte < last {
+			continue
+		}
+		start := token.Range.Start.Byte
+		var pattern *regexp.Regexp
+		switch string(token.Bytes) {
+		case "CIPHER":
+			pattern = migrateBracketRE
+		case "decrypt":
+			pattern = migrateDecryptRE
+		default:
+			continue
+		}
+		match := pattern.FindSubmatchIndex(src[start:])
+		if match == nil {
+			continue
+		}
+		out = append(out, src[last:start]...)
+		out = pattern.Expand(out, []byte(`CIPHER("$1")`), src[start:], match)
+		last = start + match[1]
+	}
+	return append(out, src[last:]...)
 }
 
 func cmdRekey(args []string) {
@@ -276,7 +310,7 @@ func cmdRekey(args []string) {
 			return match
 		}
 		sub := cipherRE.FindSubmatch(match)
-		ct := string(sub[1])
+		ct := string(sub[1]) + string(sub[2])
 		pt, err := hclconfig.Decrypt(ct, old)
 		if err != nil {
 			rekeyErr = fmt.Errorf("decrypting %q with old key: %w", ct, err)
@@ -287,7 +321,7 @@ func cmdRekey(args []string) {
 			rekeyErr = fmt.Errorf("encrypting with new key: %w", err)
 			return match
 		}
-		return []byte(fmt.Sprintf("CIPHER[%q]", newCt))
+		return []byte(fmt.Sprintf("CIPHER(%q)", newCt))
 	})
 	if rekeyErr != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", rekeyErr)
@@ -306,12 +340,13 @@ func rewriteCipherToSecret(src []byte, key string) ([]byte, error) {
 			return match
 		}
 		sub := cipherRE.FindSubmatch(match)
-		pt, err := hclconfig.Decrypt(string(sub[1]), key)
+		ct := string(sub[1]) + string(sub[2])
+		pt, err := hclconfig.Decrypt(ct, key)
 		if err != nil {
-			firstErr = fmt.Errorf("decrypting %q: %w", string(sub[1]), err)
+			firstErr = fmt.Errorf("decrypting %q: %w", ct, err)
 			return match
 		}
-		return []byte(hclconfig.SentinelSecret + "[" + strconv.Quote(pt) + "]")
+		return []byte(hclconfig.SentinelSecret + "(" + strconv.Quote(pt) + ")")
 	})
 	return out, firstErr
 }
@@ -327,7 +362,7 @@ func rewriteSecretToCipher(src []byte, key string) ([]byte, error) {
 			firstErr = fmt.Errorf("legacy PLAIN marker found; rename it to SECRET and save again")
 			return match
 		}
-		pt, err := strconv.Unquote(string(sub[2]))
+		pt, err := strconv.Unquote(string(sub[2]) + string(sub[3]))
 		if err != nil {
 			firstErr = fmt.Errorf("invalid Go-style quoted string in SECRET marker")
 			return match
@@ -337,7 +372,7 @@ func rewriteSecretToCipher(src []byte, key string) ([]byte, error) {
 			firstErr = fmt.Errorf("encrypting: %w", err)
 			return match
 		}
-		return []byte(fmt.Sprintf("CIPHER[%q]", ct))
+		return []byte(fmt.Sprintf("CIPHER(%q)", ct))
 	})
 	return out, firstErr
 }

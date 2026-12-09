@@ -16,16 +16,16 @@ func TestRewriteCipherToPlain_RoundTrip(t *testing.T) {
 db {
   password = CIPHER["` + c1 + `"]
 }
-api = CIPHER["` + c2 + `"]
+api = CIPHER("` + c2 + `")
 `)
 	dec, err := rewriteCipherToSecret(src, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(dec), `SECRET["first"]`) {
-		t.Errorf("expected SECRET[\"first\"], got: %s", dec)
+	if !strings.Contains(string(dec), `SECRET("first")`) {
+		t.Errorf("expected SECRET(\"first\"), got: %s", dec)
 	}
-	if !strings.Contains(string(dec), `SECRET["two with \"quotes\""]`) {
+	if !strings.Contains(string(dec), `SECRET("two with \"quotes\"")`) {
 		t.Errorf("expected escaped quotes preserved, got: %s", dec)
 	}
 
@@ -51,7 +51,7 @@ api = CIPHER["` + c2 + `"]
 
 func TestRewritePlainToCipher_NewSecret(t *testing.T) {
 	key, _ := hclconfig.GenerateKey()
-	src := []byte(`new_secret = SECRET["i added this"]`)
+	src := []byte(`new_secret = SECRET("i added this")`)
 	out, err := rewriteSecretToCipher(src, key)
 	if err != nil {
 		t.Fatal(err)
@@ -71,17 +71,24 @@ func TestLegacyDecryptMigration(t *testing.T) {
 a = decrypt("aGVsbG8=", env("HCLCONFIG_KEY"))
 b = decrypt("d29ybGQ=", env("MY_KEY"))
 c = decrypt("Zm9v", "literal-key")
+legacy = CIPHER["YWJj"]
 unrelated = "decrypt-not-a-call"
+# CIPHER["YWJj"]
+literal = <<EOT
+CIPHER["YWJj"]
+EOT
 `)
-	out := legacyDecryptRE.ReplaceAllFunc(src, func(match []byte) []byte {
-		sub := legacyDecryptRE.FindSubmatch(match)
-		return []byte(`CIPHER["` + string(sub[1]) + `"]`)
-	})
+	out := migrateCipherMarkers(src)
 	want := `
-a = CIPHER["aGVsbG8="]
-b = CIPHER["d29ybGQ="]
-c = CIPHER["Zm9v"]
+a = CIPHER("aGVsbG8=")
+b = CIPHER("d29ybGQ=")
+c = CIPHER("Zm9v")
+legacy = CIPHER("YWJj")
 unrelated = "decrypt-not-a-call"
+# CIPHER["YWJj"]
+literal = <<EOT
+CIPHER["YWJj"]
+EOT
 `
 	if string(out) != want {
 		t.Errorf("migrate mismatch:\n--- got ---\n%s\n--- want ---\n%s", out, want)

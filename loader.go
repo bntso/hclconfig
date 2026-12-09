@@ -29,7 +29,7 @@ func WithEvalContext(ctx *hcl.EvalContext) Option {
 }
 
 // WithEncryptionKey sets the base64-encoded encryption key used to decrypt
-// CIPHER["..."] sentinels at load time. If unset, the key is read from the
+// CIPHER("...") sentinels at load time. If unset, the key is read from the
 // HCLCONFIG_KEY environment variable.
 func WithEncryptionKey(key string) Option {
 	return func(o *options) {
@@ -61,7 +61,7 @@ func Load(src []byte, filename string, dst interface{}, opts ...Option) error {
 	schema, _ := gohcl.ImpliedBodySchema(dst)
 	syntaxBody := body
 
-	// Resolve secret sentinels (CIPHER["..."] / SECRET["..."]) before evaluation.
+	// Resolve secret sentinels (CIPHER("...") / SECRET("...")) before evaluation.
 	key := o.encryptionKey
 	if key == "" {
 		key = envEncryptionKey()
@@ -113,9 +113,7 @@ func Load(src []byte, filename string, dst interface{}, opts ...Option) error {
 
 	// 7. Build eval context
 	evalCtx := newBaseEvalContext(o.evalCtx)
-	if cipherMap != cty.NilVal {
-		evalCtx.Variables[SentinelCipher] = cipherMap
-	}
+	bindCipher(evalCtx, cipherMap)
 
 	// 8. Decode in topological order (both blocks and attributes)
 	dstVal := reflect.ValueOf(dst).Elem()

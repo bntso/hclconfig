@@ -13,7 +13,7 @@ service "api" {
     port = 443
   }
 }
-secret = CIPHER["ZpSqxUwzIokrPXi1Hox4kD7RcJ0soYFx55TlqX4LZCRdJPk0qBYQ9uJ2"]
+secret = CIPHER("ZpSqxUwzIokrPXi1Hox4kD7RcJ0soYFx55TlqX4LZCRdJPk0qBYQ9uJ2")
 service "api" {
   code = "003"
   endpoint "public" "https" {

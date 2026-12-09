@@ -55,9 +55,7 @@ func OpenResolution(path, key string, higher map[string]string) (*ResolutionSour
 	if err != nil {
 		return nil, nil, err
 	}
-	if cipher != cty.NilVal {
-		ctx.Variables[SentinelCipher] = cipher
-	}
+	bindCipher(ctx, cipher)
 	settings := map[string]string{}
 	for _, block := range bootstrap {
 		for name, attr := range block.Body.Attributes {
@@ -353,11 +351,11 @@ func parseOverride(path string, local cty.Value, text string) (cty.Value, error)
 	return cty.NilVal, fmt.Errorf("invalid override for %q: expected %s", path, t.FriendlyName())
 }
 
-var consulCipher = regexp.MustCompile(`^CIPHER\["([^"\n]*)"\]$`)
+var consulCipher = regexp.MustCompile(`^CIPHER[ \t]*(?:\([ \t]*"([^"\n]*)"[ \t]*\)|\[[ \t]*"([^"\n]*)"[ \t]*\])$`)
 
 func decodeConsulCipher(text, key string) (string, error) {
 	if match := consulCipher.FindStringSubmatch(text); match != nil {
-		value, err := Decrypt(match[1], key)
+		value, err := Decrypt(match[1]+match[2], key)
 		if err != nil {
 			return "", fmt.Errorf("cannot decrypt Consul CIPHER value")
 		}

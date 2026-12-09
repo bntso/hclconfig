@@ -28,7 +28,7 @@ func TestLoad_Cipher_BlockAttribute(t *testing.T) {
 	src := []byte(`
 db {
   host     = "localhost"
-  password = CIPHER["` + pw + `"]
+  password = CIPHER("` + pw + `")
 }
 app {
   db_url   = "postgres://localhost"
@@ -82,7 +82,7 @@ db {
 }
 app {
   db_url   = ""
-  api_keys = [CIPHER["` + k1 + `"], CIPHER["` + k2 + `"]]
+  api_keys = [CIPHER("` + k1 + `"), CIPHER("` + k2 + `")]
 }
 `)
 	var cfg CipherTestConfig
@@ -105,7 +105,7 @@ db {
   password = "p"
 }
 app {
-  db_url   = "prefix-${CIPHER["` + pw + `"]}-suffix"
+  db_url   = "prefix-${CIPHER("` + pw + `")}-suffix"
   api_keys = []
 }
 `)
@@ -224,14 +224,15 @@ func TestLoad_RejectsEditMarkers(t *testing.T) {
 		marker  string
 		message string
 	}{
-		{SentinelSecret, "SECRET marker is only allowed"},
-		{SentinelPlain, "rename it to SECRET"},
+		{`SECRET("leaked-secret")`, "SECRET marker is only allowed"},
+		{`SECRET["leaked-secret"]`, "SECRET marker is only allowed"},
+		{`PLAIN["leaked-secret"]`, "rename it to SECRET"},
 	} {
 		t.Run(tc.marker, func(t *testing.T) {
 			src := []byte(`
 db {
   host     = "x"
-  password = ` + tc.marker + `["leaked-secret"]
+  password = ` + tc.marker + `
 }
 app {
   db_url   = ""

@@ -60,7 +60,7 @@ hclconfig { format = "yaml" }
 		CLI: map[string]string{"database.host": "cli", "database.empty": `[{"port":42}]`, "database.map": `{"region":"EU"}`,
 			"database.optional": "001", "replica[1].id": "17", "worker.special.extra.weight": "5"},
 		Consul: map[string]string{"database/host": "consul", "database/tuning/enabled": "true",
-			"database/text": `CIPHER["` + cipher + `"]`, "worker/pool/1/weight": "11"},
+			"database/text": `CIPHER("` + cipher + `")`, "worker/pool/1/weight": "11"},
 		Environment: map[string]string{"APP_DATABASE_HOST": "env", "APP_DATABASE_PORT": "9007199254740993", "APP_DATABASE_TUNING_A_B": "7",
 			"APP_DATABASE_TUNING_NODES_1": "  0002  "},
 		EnvPrefix: "APP_",
@@ -111,7 +111,7 @@ func TestResolvedValidation(t *testing.T) {
 		{name: "bad number", hcl: "a = 1", consul: map[string]string{"a": "NaN"}, want: "invalid override"},
 		{name: "bad bool", hcl: "a = true", cli: map[string]string{"a": "1"}, want: "invalid override"},
 		{name: "bad collection", hcl: "a = []", cli: map[string]string{"a": "{}"}, want: "invalid override"},
-		{name: "bad cipher", hcl: "a = 1", consul: map[string]string{"a": `CIPHER["oops"]`}, want: "cannot decrypt"},
+		{name: "bad cipher", hcl: "a = 1", consul: map[string]string{"a": `CIPHER("oops")`}, want: "cannot decrypt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := resolutionFixture(t, tc.hcl, "")

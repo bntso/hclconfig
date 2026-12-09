@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Go library (`github.com/caster-zip/hclconfig`) for parsing HCL configuration files with dependency-aware variable resolution. It decodes HCL into Go structs, automatically resolving cross-block references, labeled block references, nested block references, and environment variables in the correct order via topological sorting. Also ships an AES-256-GCM secret encryption module: `CIPHER["..."]` sentinel for at-rest encrypted values (transparently decrypted at load time using `HCLCONFIG_KEY`), `SECRET["..."]` sentinel for `hclconfig edit` tempfiles, and a CLI for `genkey`, `encrypt`, `decrypt`, `edit`, `migrate` (rewrite legacy `decrypt()` calls), and `rekey` (rotate the key on a file). The legacy `decrypt()` HCL function is kept for backwards compatibility but deprecated.
+Go library (`github.com/caster-zip/hclconfig`) for parsing HCL configuration files with dependency-aware variable resolution. It decodes HCL into Go structs, automatically resolving cross-block references, labeled block references, nested block references, and environment variables in the correct order via topological sorting. Also ships an AES-256-GCM secret encryption module: `CIPHER("...")` sentinel for at-rest encrypted values (transparently decrypted at load time using `HCLCONFIG_KEY`), `SECRET("...")` sentinel for `hclconfig edit` tempfiles, and a CLI for `genkey`, `encrypt`, `decrypt`, `edit`, `migrate` (rewrite legacy bracket markers and `decrypt()` calls), and `rekey` (rotate the key on a file). The legacy `decrypt()` HCL function is kept for backwards compatibility but deprecated.
 
 ## Commands
 
@@ -45,7 +45,7 @@ The library has a single-package design (Go 1.23+) with a clear pipeline:
 - **`resolve.go`** — Dependency graph construction, topological sort, cycle detection (`CycleError`)
 - **`convert.go`** — Bidirectional Go struct ↔ `cty.Value` conversion using reflection
 - **`context.go`** — Base eval context with built-in `env()` and (deprecated) `decrypt()` HCL functions
-- **`secrets.go`** — Pre-evaluation AST scan for `CIPHER["..."]` / `SECRET["..."]` sentinels. Builds a `cty.MapVal(string→string)` of decrypted ciphertexts and injects it as the `CIPHER` variable so HCL evaluates `CIPHER["base64"]` as a normal map lookup. Errors loudly on `SECRET["..."]` (a tempfile loaded as config).
+- **`secrets.go`** — Pre-evaluation AST scan for `CIPHER("...")` / `SECRET("...")` sentinels. Builds a `cty.MapVal(string→string)` of decrypted ciphertexts and uses it to evaluate `CIPHER("base64")` calls and legacy bracket lookups. Errors loudly on `SECRET("...")` (a tempfile loaded as config).
 - **`crypto.go`** — AES-256-GCM `GenerateKey` / `Encrypt` / `Decrypt` Go API; nonce is prepended to ciphertext, both base64-encoded
 - **`errors.go`** — `CycleError` and `DiagnosticsError` types
 - **`cmd/hclconfig/`** — CLI for `genkey`, `encrypt`, `decrypt`, `edit`, `migrate`, `rekey`. Reads the key from `-key` flag or `HCLCONFIG_KEY` env var (the canonical name — keep it consistent in docs and examples). `edit` round-trips `CIPHER` ↔ `SECRET` via regex on source bytes (no HCL parse), uses `$EDITOR`, atomic-renames on save.

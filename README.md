@@ -1,6 +1,6 @@
 # hclconfig
 
-A configuration launcher and Go library for HCL. The launcher applies CLI, Consul, and environment overrides before starting your application. The Go library parses HCL files with **cross-block and cross-attribute variable resolution**, a built-in `env()` function, and **transparent secret decryption** via the `CIPHER["..."]` sentinel. Define your config schema as Go structs with `hcl` struct tags — the library handles dependency-aware ordered decoding so that `${database.host}` in one block or `${myvar}` in an attribute resolves automatically.
+A configuration launcher and Go library for HCL. The launcher applies CLI, Consul, and environment overrides before starting your application. The Go library parses HCL files with **cross-block and cross-attribute variable resolution**, a built-in `env()` function, and **transparent secret decryption** via the `CIPHER("...")` sentinel. Define your config schema as Go structs with `hcl` struct tags — the library handles dependency-aware ordered decoding so that `${database.host}` in one block or `${myvar}` in an attribute resolves automatically.
 
 ## Install the Go library
 
@@ -100,7 +100,7 @@ Launcher options resolve from flags, environment, HCL, then defaults. The launch
 
 Use `--backend local` to bypass Consul. `CONSUL_HTTP_ADDR` is a fallback for `CONSUL_ADDR`. `CONSUL_TOKEN` and `CONSUL_TOKEN_FILE` are fallbacks for the corresponding `CONSUL_HTTP_*` credential variables. The launcher reads the prefix in one recursive request and treats a missing prefix as an empty set of overrides. [Consul KV API](https://developer.hashicorp.com/consul/api-docs/kv)
 
-For HCL and whole Consul values written as `CIPHER["..."]`, the launcher looks for its decryption key in `--key` or `--key-file`, then `HCLCONFIG_KEY_FILE`, `HCLCONFIG_KEY`, and finally `/run/secrets/hclconfig_key`. Key file contents are trimmed. Launcher credential variables are removed from the child environment.
+For HCL and whole Consul values written as `CIPHER("...")`, the launcher looks for its decryption key in `--key` or `--key-file`, then `HCLCONFIG_KEY_FILE`, `HCLCONFIG_KEY`, and finally `/run/secrets/hclconfig_key`. Key file contents are trimmed. Launcher credential variables are removed from the child environment.
 
 With Docker Compose, grant the service a secret named `hclconfig_key` to mount it at that default path. [Docker Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/)
 
@@ -268,23 +268,25 @@ database {
 
 ### Encrypted secrets
 
-Store encrypted secrets directly in config files committed to git. Wrap each secret with `CIPHER["..."]` and the library decrypts it transparently at load time using the key from `HCLCONFIG_KEY`.
+Existing `CIPHER["..."]` markers still load in HCL and Consul. The editor also accepts existing `SECRET["..."]` markers.
+
+Store encrypted secrets directly in config files committed to git. Wrap each secret with `CIPHER("...")` and the library decrypts it transparently at load time using the key from `HCLCONFIG_KEY`.
 
 ```hcl
 database {
     host     = "localhost"
     port     = 5432
-    password = CIPHER["hvqO8KTHCuCQU6af..."]
+    password = CIPHER("hvqO8KTHCuCQU6af...")
 }
 
-api_keys = [CIPHER["c2VjcmV0MQ..."], CIPHER["c2VjcmV0Mg..."]]
+api_keys = [CIPHER("c2VjcmV0MQ..."), CIPHER("c2VjcmV0Mg...")]
 ```
 
-Secrets are encrypted with AES-256-GCM. The encryption key is kept out of the repo (e.g., in an environment variable or secrets manager). `CIPHER` and `SECRET` are reserved variable names — don't use them for other purposes.
+Secrets are encrypted with AES-256-GCM. The encryption key is kept out of the repo (e.g., in an environment variable or secrets manager). `CIPHER` and `SECRET` are reserved names.
 
 #### Editing secrets in place
 
-`hclconfig edit <file>` opens your config in `$EDITOR` with every `CIPHER["..."]` decrypted to `SECRET["..."]` for editing. On save, anything still wrapped in `SECRET["..."]` is re-encrypted to `CIPHER["..."]`.
+`hclconfig edit <file>` opens your config in `$EDITOR` with every `CIPHER("...")` decrypted to `SECRET("...")` for editing. On save, anything still wrapped in `SECRET("...")` is re-encrypted to `CIPHER("...")`.
 
 ```bash
 hclconfig edit config.hcl
@@ -295,17 +297,17 @@ Inside the editor you might see:
 ```hcl
 database {
     host     = "localhost"
-    password = SECRET["my-real-password"]
+    password = SECRET("my-real-password")
 }
 
-api_keys = [SECRET["secret-1"], SECRET["secret-2"]]
+api_keys = [SECRET("secret-1"), SECRET("secret-2")]
 ```
 
-You can edit existing secrets, add new ones (just write `SECRET["new-value"]`), or change non-secret config — saving re-encrypts everything still in `SECRET[...]` form.
+You can edit existing secrets, add new ones (just write `SECRET("new-value")`), or change non-secret config — saving re-encrypts everything still in `SECRET(...)` form.
 
-The `SECRET["..."]` content is Go-style quoted (use `\"` for embedded quotes, `\\` for backslashes). The tempfile is created with mode 0600 in the same directory as the original; on shared boxes, ensure that directory is private.
+The `SECRET("...")` content is Go-style quoted (use `\"` for embedded quotes, `\\` for backslashes). The tempfile is created with mode 0600 in the same directory as the original; on shared boxes, ensure that directory is private.
 
-If you bring changes over from an older edit buffer, rename its `PLAIN["..."]` markers to `SECRET["..."]`. If a legacy marker remains when the editor exits, the CLI aborts the save and prints the path of the preserved buffer so you can recover your edits.
+If you bring changes over from an older edit buffer, rename its `PLAIN["..."]` markers to `SECRET("...")`. If a `PLAIN` marker remains when the editor exits, the CLI aborts the save and prints the path of the preserved buffer so you can recover your edits.
 
 #### CLI tool
 
@@ -313,9 +315,9 @@ If you bring changes over from an older edit buffer, rename its `PLAIN["..."]` m
 # Generate a new 256-bit encryption key
 go run github.com/caster-zip/hclconfig/cmd/hclconfig genkey
 
-# Encrypt a secret (outputs a ready-to-paste CIPHER[...] snippet)
+# Encrypt a secret (outputs a ready-to-paste CIPHER(...) snippet)
 hclconfig encrypt -key <base64-key> "super-secret-pass"
-# Output: CIPHER["base64-encrypted..."]
+# Output: CIPHER("base64-encrypted...")
 
 # Decrypt a value for debugging
 hclconfig decrypt -key <base64-key> "base64-encrypted..."
@@ -323,7 +325,7 @@ hclconfig decrypt -key <base64-key> "base64-encrypted..."
 # Edit a config with secrets transparently decrypted
 hclconfig edit config.hcl
 
-# Migrate legacy decrypt() calls to CIPHER["..."]
+# Migrate legacy bracket markers and decrypt() calls to CIPHER("...")
 hclconfig migrate config.hcl
 
 # Rotate the encryption key on a file
