@@ -3,11 +3,11 @@ package hclconfig
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/caster-zip/hclconfig/internal/consulvalue"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
@@ -351,11 +351,9 @@ func parseOverride(path string, local cty.Value, text string) (cty.Value, error)
 	return cty.NilVal, fmt.Errorf("invalid override for %q: expected %s", path, t.FriendlyName())
 }
 
-var consulCipher = regexp.MustCompile(`^CIPHER[ \t]*(?:\([ \t]*"([^"\n]*)"[ \t]*\)|\[[ \t]*"([^"\n]*)"[ \t]*\])$`)
-
 func decodeConsulCipher(text, key string) (string, error) {
-	if match := consulCipher.FindStringSubmatch(text); match != nil {
-		value, err := Decrypt(match[1]+match[2], key)
+	if ciphertext, ok := consulvalue.Ciphertext(text); ok {
+		value, err := Decrypt(ciphertext, key)
 		if err != nil {
 			return "", fmt.Errorf("cannot decrypt Consul CIPHER value")
 		}

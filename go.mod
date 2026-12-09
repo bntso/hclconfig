@@ -4,8 +4,10 @@ go 1.23.0
 
 require (
 	github.com/hashicorp/hcl/v2 v2.24.0
+	github.com/joho/godotenv v1.5.1
 	github.com/zclconf/go-cty v1.17.0
 )
+
 
 require (
 	github.com/agext/levenshtein v1.2.1 // indirect

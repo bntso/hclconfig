@@ -26,7 +26,7 @@ go run ./cmd/hclconfig genkey
 go run ./examples/basic
 ```
 
-The GitHub Actions workflow runs Go tests and Java acceptance tests. Version tags also publish the portable JAR and CLI archives to GitHub Releases and the JAR to GitHub Packages.
+The GitHub Actions workflow runs Go tests, cross-builds six CLI release archives, and checks the packaged binaries on native runners. Successful main-branch builds publish the archives and checksums to GitHub Releases.
 
 ## Architecture
 
@@ -48,7 +48,7 @@ The library has a single-package design (Go 1.23+) with a clear pipeline:
 - **`secrets.go`** — Pre-evaluation AST scan for `CIPHER("...")` / `SECRET("...")` sentinels. Builds a `cty.MapVal(string→string)` of decrypted ciphertexts and uses it to evaluate `CIPHER("base64")` calls and legacy bracket lookups. Errors loudly on `SECRET("...")` (a tempfile loaded as config).
 - **`crypto.go`** — AES-256-GCM `GenerateKey` / `Encrypt` / `Decrypt` Go API; nonce is prepended to ciphertext, both base64-encoded
 - **`errors.go`** — `CycleError` and `DiagnosticsError` types
-- **`cmd/hclconfig/`** — CLI for `genkey`, `encrypt`, `decrypt`, `edit`, `migrate`, `rekey`. Reads the key from `-key` flag or `HCLCONFIG_KEY` env var (the canonical name — keep it consistent in docs and examples). `edit` round-trips `CIPHER` ↔ `SECRET` via regex on source bytes (no HCL parse), uses `$EDITOR`, atomic-renames on save.
+- **`cmd/hclconfig/`** — CLI for `run` with Consul KV and for `genkey`, `encrypt`, `decrypt`, `edit`, `migrate`, `rekey`. Reads the key from `-key` flag or `HCLCONFIG_KEY` env var (the canonical name — keep it consistent in docs and examples). `edit` round-trips `CIPHER` ↔ `SECRET` via regex on source bytes (no HCL parse), uses `$EDITOR`, atomic-renames on save.
 - **`examples/basic/`** — runnable end-to-end example (`go run ./examples/basic`)
 
 ### HCL struct tag conventions

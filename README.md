@@ -1,6 +1,6 @@
 # hclconfig
 
-A configuration launcher and Go library for HCL. The launcher applies CLI, Consul, and environment overrides before starting your application. The Go library parses HCL files with **cross-block and cross-attribute variable resolution**, a built-in `env()` function, and **transparent secret decryption** via the `CIPHER("...")` sentinel. Define your config schema as Go structs with `hcl` struct tags — the library handles dependency-aware ordered decoding so that `${database.host}` in one block or `${myvar}` in an attribute resolves automatically.
+A configuration launcher and Go library for HCL. The launcher starts your application with the shell environment and can load additional variables from Consul KV. The Go library parses HCL files with **cross-block and cross-attribute variable resolution**, a built-in `env()` function, and **transparent secret decryption** via the `CIPHER("...")` sentinel. Define your config schema as Go structs with `hcl` struct tags — the library handles dependency-aware ordered decoding so that `${database.host}` in one block or `${myvar}` in an attribute resolves automatically.
 
 ## Install the Go library
 
@@ -24,107 +24,67 @@ On Windows, run this in PowerShell to install the latest stable release into `%L
 Invoke-RestMethod https://raw.githubusercontent.com/bntso/hclconfig/main/scripts/install.ps1 | Invoke-Expression
 ```
 
-Both installers select x64 or ARM64 automatically. Run `hclconfig read --help` to check the installation. For a specific version, download the archive for your OS and architecture, extract it, and put the executable on your PATH. The archives and `SHA256SUMS` are available on [GitHub Releases](https://github.com/bntso/hclconfig/releases).
+Both installers select x64 or ARM64 automatically. Run `hclconfig run --help` to check the installation. For a specific version, download the archive for your OS and architecture, extract it, and put the executable on your PATH. The archives and `SHA256SUMS` are available on [GitHub Releases](https://github.com/bntso/hclconfig/releases).
 
 ## Run an application
 
-For an application that reads the path in `CONFIG_FILE`, use this command.
+By default, `hclconfig run` starts your application with the inherited shell environment after filtering launcher-only credentials. The child inherits `APP_SECRET`. Arguments after the executable are passed through verbatim. In both modes, the launcher reads an optional `.env` file from the current directory. Shell variables take precedence over `.env` values, even when the shell value is empty.
 
-```sh
-hclconfig run -c myappconfig.hcl /app/myapp
+```bash
+MY_PROPERTY_NAME='local value' hclconfig run -- ./workout --verbose
 ```
 
-For an application that takes a config path as an argument, use a standalone `{config}` placeholder. Put launcher flags before the executable and application arguments after it.
+### Load environment variables from Consul KV
 
-```sh
-hclconfig run -c myappconfig.hcl --format yaml /app/myapp --config '{config}'
+Set `--consul-addr` or `CONSUL_ADDR` to select Consul mode. An explicit `--consul-addr=` selects local mode even when `CONSUL_ADDR` is set. For example, to supply `MY_PROPERTY_NAME` to `workout` in the `dev` environment:
+
+```bash
+consul kv put config/app/workout/dev/my/property/name 'workout dev value'
+CONSUL_ADDR=http://127.0.0.1:8500 hclconfig run --app-name workout --app-env dev -- ./workout
 ```
 
-Without `-c`, the launcher looks for `myappconfig.hcl` in the current working directory when the executable is named `myapp`. It launches the executable directly with its arguments, working directory, and standard streams and returns its exit status.
+For each relative key, the first existing value wins in this order.
 
-File delivery writes JSON to a private temporary directory and sets `CONFIG_FILE` to the absolute path. Every standalone `{config}` argument is replaced with that path. Select `--format yaml` or `--format properties` for a `.yaml` or `.properties` file. Use `--output-dir` to choose the parent of the temporary directory or `--output` to set the exact path. An existing exact path causes startup to fail. The launcher removes its generated file on exit. Use `--delivery env` to pass the settings as environment variables.
+1. `config/app/workout/dev/my/property/name`
+2. `config/app/workout/default/my/property/name`
+3. `config/shared/dev/my/property/name`
+4. `config/shared/default/my/property/name`
 
-Preview what the launcher would pass to the application, or run with environment delivery.
+An explicitly empty value overrides lower layers and the shell. Other shell variables are inherited. Keys are uppercased, and slashes and other punctuation become underscores. Names must start with a letter or underscore and contain only ASCII letters, digits, and underscores after conversion. A collision between distinct keys, an invalid name, or a NUL in a resolved value prevents startup. Empty directory markers are skipped.
 
-```sh
-hclconfig read --resolve --format properties --set database.host=db.example.com myappconfig.hcl
-hclconfig run -c myappconfig.hcl --delivery env --env-prefix MYAPP_ /app/myapp
-```
+Set the selectors with `--app-name` and `--app-env`, or with `APP_NAME` and `APP_ENV`. The defaults are the executable basename (without `.exe` on Windows) and `default`. Each Consul selector must be a single KV path segment. The launcher passes the resolved selectors to the child as `APP_NAME` and `APP_ENV`, and Consul KV values can override those environment variables. In local mode, the child inherits both variables and either flag can override its corresponding value.
 
-### Setting names and precedence
+In Consul mode, the launcher contacts Consul before starting the child. Missing prefixes are treated as empty. Network errors, ACL failures, and malformed KV responses prevent startup.
 
-Repeatable `--set path=value` flags take precedence over Consul KV, then environment variables, then local HCL. The local HCL declares the settings and their types. Dependent HCL expressions see the overridden values.
+| Setting | Option | Environment |
+| --- | --- | --- |
+| Consul address (empty selects local mode) | `--consul-addr` | `CONSUL_ADDR` |
+| ACL token | `--consul-token` | `CONSUL_TOKEN` |
+| ACL token file | `--consul-token-file` | `CONSUL_TOKEN_FILE` |
+| CIPHER decryption key | `--key` | `APP_SECRET` |
+| CIPHER decryption key file | `--key-file` | `APP_SECRET_FILE` |
+| Watch for restart requests | `--watch` | `HCLCONFIG_WATCH` |
+| Polling interval (defaults to `5s`) | `--watch-interval` | `HCLCONFIG_WATCH_INTERVAL` |
+| Child shutdown timeout (defaults to `10s`) | `--shutdown-timeout` | `HCLCONFIG_SHUTDOWN_TIMEOUT` |
 
-| Setting | Consul key for `myappconfig.hcl` | Environment variable |
-|---|---|---|
-| `database.host` | `config/myapp/database/host` | `DATABASE_HOST` |
-| `database.replicas[0].host` | `config/myapp/database/replicas/0/host` | `DATABASE_REPLICAS_0_HOST` |
-| `worker.api[1].threads` | `config/myapp/worker/api/1/threads` | `WORKER_API_1_THREADS` |
-| `settings["build.id"]` | `config/myapp/settings/build.id` | `SETTINGS_BUILD_ID` |
-
-Paths include block labels and zero-based indexes for list elements and repeated blocks at the same label path. Use bracket quotes for names with dots, spaces, or other path punctuation. For example, pass `--set 'settings["build.id"]=001'` to retain `001` when the HCL default is a string. Environment names are uppercase with underscores between path components, and punctuation becomes underscores. `--env-prefix MYAPP_` prepends `MYAPP_` for both environment input and delivery. Conflicting environment names, ambiguous paths, and unknown CLI or Consul settings fail resolution.
-
-Numbers and booleans use the type of the local value. Strings retain whitespace and leading zeros. An untyped `null` accepts a string. Empty lists and objects accept JSON arrays and objects, respectively. JSON and YAML preserve the exported document structure. Resolved properties use the flat setting paths.
-
-### Consul and launcher settings
-
-```hcl
-consul {
-  addr = "https://consul.example:8501"
-}
-
-hclconfig {
-  delivery = "file"
-  format   = "yaml"
-}
-```
-
-Launcher options resolve from flags, environment, HCL, then defaults. The launcher consumes the `consul` and `hclconfig` blocks and omits them from the application configuration.
-
-| Flag | Environment | HCL setting | Default |
-|---|---|---|---|
-| `--backend` | `HCLCONFIG_BACKEND` | `hclconfig.backend` | Consul if its address is set, otherwise local |
-| `--consul-addr` | `CONSUL_ADDR` | `consul.addr` | `http://127.0.0.1:8500` in explicit Consul mode |
-| `--consul-prefix` | `CONSUL_PREFIX` | `consul.prefix` | `config/myapp/` for `myappconfig.hcl` |
-| `--consul-token` | `CONSUL_HTTP_TOKEN` | `consul.token` | Unset |
-| `--consul-token-file` | `CONSUL_HTTP_TOKEN_FILE` | `consul.token_file` | Unset |
-| `--consul-restart-key` | `CONSUL_RESTART_KEY` | `consul.restart_key` | `_restart` under the prefix |
-| `--delivery` | `HCLCONFIG_DELIVERY` | `hclconfig.delivery` | `file` |
-| `--format` | `HCLCONFIG_FORMAT` | `hclconfig.format` | `json` |
-| `--env-prefix` | `HCLCONFIG_ENV_PREFIX` | `hclconfig.env_prefix` | Empty |
-| `--output-dir` | `HCLCONFIG_OUTPUT_DIR` | `hclconfig.output_dir` | System temporary directory |
-| `--output` | `HCLCONFIG_OUTPUT` | `hclconfig.output` | Generated path |
-| `--watch` | `HCLCONFIG_WATCH` | `hclconfig.watch` | `false` |
-| `--watch-interval` | `HCLCONFIG_WATCH_INTERVAL` | `hclconfig.watch_interval` | `5s` |
-| `--shutdown-timeout` | `HCLCONFIG_SHUTDOWN_TIMEOUT` | `hclconfig.shutdown_timeout` | `10s` |
-
-Use `--backend local` to bypass Consul. `CONSUL_HTTP_ADDR` is a fallback for `CONSUL_ADDR`. `CONSUL_TOKEN` and `CONSUL_TOKEN_FILE` are fallbacks for the corresponding `CONSUL_HTTP_*` credential variables. The launcher reads the prefix in one recursive request and treats a missing prefix as an empty set of overrides. [Consul KV API](https://developer.hashicorp.com/consul/api-docs/kv)
-
-For HCL and whole Consul values written as `CIPHER("...")`, the launcher looks for its decryption key in `--key` or `--key-file`, then `HCLCONFIG_KEY_FILE`, `HCLCONFIG_KEY`, and finally `/run/secrets/hclconfig_key`. Key file contents are trimmed. Launcher credential variables are removed from the child environment.
-
-With Docker Compose, grant the service a secret named `hclconfig_key` to mount it at that default path. [Docker Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/)
-
-```yaml
-services:
-  myapp:
-    image: myapp
-    command: ["hclconfig", "run", "-c", "/app/myappconfig.hcl", "/app/myapp"]
-    secrets:
-      - hclconfig_key
-
-secrets:
-  hclconfig_key:
-    file: ./hclconfig.key
-```
+Flags take precedence over environment settings. At the same precedence level, an ACL token file takes precedence over an inline token. When no decryption key is configured, the launcher looks for `/run/secrets/APP_SECRET`. Whole KV values written as `CIPHER("...")` are decrypted before launch. In Consul mode, the launcher passes the resolved decryption key to the child as `APP_SECRET`. Consul KV values can override it under the usual precedence rules. Launcher-only credential variables, including `APP_SECRET_FILE` and the Consul ACL token, are filtered from the child's environment.
 
 ### Restart replicas with Consul
 
-Start each replica with `--watch`. It polls every five seconds by default. Set `--watch-interval` to a different duration and `--shutdown-timeout` to change the ten-second grace period before the launcher kills a child that has yet to exit.
+Watching requires a Consul address. Enable it with `--watch` or `HCLCONFIG_WATCH=true`, then write a new nonempty token to request a restart.
 
-1. Update the configuration keys, for example `consul kv put config/myapp/database/host db.example.com`.
-2. Publish a fresh token with `consul kv put config/myapp/_restart "$(uuidgen)"`. Change the reserved key with `--consul-restart-key`.
+```bash
+hclconfig run --consul-addr=http://127.0.0.1:8500 --app-name workout --app-env dev --watch -- ./workout
+consul kv put config/app/workout/dev/_restart 'deploy-2'
+```
 
-Each replica records the token present at startup. A different nonempty token requests one restart, even if the settings are identical. Editing settings, deleting the restart key, or rewriting the current token leaves the app running. The launcher stages a valid snapshot before stopping the old child. Failed reads and invalid candidates keep the current child running and are retried on later polls. Replicas may restart concurrently, and several tokens published between polls may coalesce. The launcher's Consul token needs read access to the prefix. Local HCL and launcher settings are loaded at startup.
+Use a different token for each restart. The launcher validates the replacement environment before stopping the current process. Failed polls and invalid candidates leave the existing process running. The `_restart` key is reserved in every layer. Only the selected app and environment's token triggers a restart.
+
+### Changes in 1.0
+
+`run` defaults to the inherited shell environment. With a Consul address, it loads values from Consul KV and passes them as environment variables. It requires no local HCL file and writes no generated configuration. The schema-based launcher options, including `-c`, `--delivery`, `--format`, `--output`, and `--set`, and the `read` command (including `read --resolve`) have been removed. The public Go APIs, including document export, remain available.
+
+The Java wrapper, JAR builds, and Maven publishing have been removed. Previously published artifacts remain available. New releases provide standalone CLI archives and checksums for Linux, macOS, and Windows on amd64 and arm64.
 
 ## Go library usage
 
@@ -475,88 +435,28 @@ if errors.As(err, &diagErr) {
 }
 ```
 
-## License
+## Export a document from Go
 
-MIT
-
-## Export a document
-
-`hclconfig read app.hcl` prints JSON. Use `--format yaml` or `--format properties` before the path to select another encoding. The reader evaluates the entire document, including top-level helper variables and references. Set `HCLCONFIG_KEY` as for typed Go loading. **Successful exports can contain plaintext secrets.** Evaluation failures leave stdout empty and report a diagnostic on stderr.
+`hclconfig.ExportFile(path, format)` evaluates an HCL document, including top-level variables and references, and returns its encoding as `json`, `yaml`, or `properties`. Set `HCLCONFIG_KEY` as for typed Go loading. Exports can contain plaintext secrets.
 
 JSON and YAML group blocks by type and then by successive labels. Each complete label path holds an array of bodies in source order, even for one block. For example, two `service "api"` blocks become `{"service":{"api":[{"port":8080},{"port":8081}]}}`. Unlabeled groups are arrays. In a mixed group, unlabeled bodies go under `$unlabeled`. When one label path is a prefix of another, the shorter path's bodies go under `$blocks`. A literal label beginning with `$` gets an extra leading `$`. An attribute and block type in the same body must have different names.
 
-Plain `read --format properties` uses dotted paths and zero-based indexes, for example `service.api[0].port=8080` and `service.api[1].port=8081`. Each path also gets a short alias that omits all zero indexes belonging to labeled blocks, such as `service.api.port=8080`. Ordinary arrays and unlabeled blocks keep their indexes. Keys containing path punctuation or whitespace, and empty keys, use quoted bracket segments such as `service["api.v1"][0].port`. Entries use Java properties escaping and are sorted by key. Values are strings, including `null`, `[]`, and `{}` for null, empty arrays, and empty objects.
+The `properties` format uses dotted paths and zero-based indexes, for example `service.api[0].port=8080` and `service.api[1].port=8081`. Each path also gets a short alias that omits all zero indexes belonging to labeled blocks, such as `service.api.port=8080`. Ordinary arrays and unlabeled blocks keep their indexes. Keys containing path punctuation or whitespace, and empty keys, use quoted bracket segments such as `service["api.v1"][0].port`. Entries use properties escaping and are sorted by key. Values are strings, including `null`, `[]`, and `{}` for null, empty arrays, and empty objects.
 
-## Java 17 and later
-
-The JAR bundles the reader for Linux, macOS, and Windows on x64 and ARM64. Download `hclconfig.jar` from [GitHub Releases](https://github.com/bntso/hclconfig/releases) and add it to your classpath, or use the Maven repository below.
-
-```java
-import io.github.casterzip.hclconfig.HclConfig;
-import io.github.casterzip.hclconfig.HclConfig.Format;
-import java.io.StringReader;
-import java.nio.file.Path;
-import java.util.Properties;
-
-// Inside your application
-Path path = Path.of("app.hcl");
-String json = HclConfig.read(path);
-String yaml = HclConfig.read(path, Format.YAML);
-String text = HclConfig.read(path, Format.PROPERTIES);
-Properties properties = new Properties();
-properties.load(new StringReader(text));
-String port = properties.getProperty("service.api.port");
-```
-
-The Java API returns text decoded from UTF-8. The first read installs the host executable under `~/.hclconfig/<version>/<platform>/`. Subsequent reads check its SHA-256 digest and reuse it. Call `HclConfig.read(path, format, new HclConfig.Options(executablePath, encryptionKey))` to select a separately installed executable or supply a key. Either option can be null. The default key comes from the child process environment.
-
-### Maven repository
-
-Add the GitHub Packages repository and the dependency to your project's `pom.xml`. Replace `X.Y.Z` with a published version, dropping the tag's leading `v`.
-
-```xml
-<repositories>
-  <repository>
-    <id>github-hclconfig</id>
-    <url>https://maven.pkg.github.com/bntso/hclconfig</url>
-  </repository>
-</repositories>
-<dependencies>
-  <dependency>
-    <groupId>io.github.bntso</groupId>
-    <artifactId>hclconfig</artifactId>
-    <version>X.Y.Z</version>
-  </dependency>
-</dependencies>
-```
-
-GitHub Packages requires authentication for Maven downloads. Set `GITHUB_ACTOR` to your GitHub username and `GITHUB_TOKEN` to a classic personal access token with `read:packages`. Add this server entry under `<servers>` in `~/.m2/settings.xml`. [GitHub Packages authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-apache-maven-registry#authenticating-to-github-packages)
-
-```xml
-<server>
-  <id>github-hclconfig</id>
-  <username>${env.GITHUB_ACTOR}</username>
-  <password>${env.GITHUB_TOKEN}</password>
-</server>
-```
-
-### Building and testing the JAR
-
-Run from the repository root with Mise. It manages Go, Python, and the Java 17 JDK used for packaging and acceptance tests. GitHub Actions runs the same Mise tasks for Go tests and for Java acceptance against the packaged JAR.
+## Build and release
 
 ```sh
 mise install
 mise run test
 mise run compile
 mise run package
+mise run test:package
 ```
 
-`mise run test` runs the Go suite and Java acceptance tests. Use `mise run test:go` or `mise run test:java` to run one suite. The Java task builds the portable JAR before running acceptance.
+`mise run compile` builds the host executable under `cmd/hclconfig/`. `mise run package` cross-compiles the six CLI archives and writes them with `SHA256SUMS` to `release/`. `mise run test:package` checks all six checksums and smoke-tests the extracted archive for the host platform.
 
-`mise run compile` writes the host executable under `cmd/hclconfig/`. `mise run package` writes `java/build/hclconfig.jar` with version `dev` by default. To set a release version, run `mise run package -- --version v1.2.3`. The same packaging script can run directly with Go, a JDK 17 or later, and Python 3.
+GitHub Actions runs the Go suite and smoke-tests the packaged binaries on six native runners. A push to `main` publishes the tested archives after all six runners pass. The workflow reads the major and minor numbers from `VERSION` at the tested commit and increments the highest patch in that series. A new series starts at patch zero. For example, changing `VERSION` to `1.0` starts at `v1.0.0`. Rerunning publication for an already tagged commit reuses its release version.
 
-GitHub Actions runs the Go suite and Java acceptance tests on pull requests, manual runs, and pushes to `main`. Each push to `main`, including a merged pull request, publishes a stable release after all six native runners pass acceptance. The workflow reads the major and minor numbers from `VERSION` at the tested commit. It takes the highest patch number among stable tags in that series and adds one. A series with no stable tags starts at patch zero. For example, if `VERSION` contains `0.6` and the highest stable tag is `v0.6.1`, the next release is `v0.6.2`.
+## License
 
-For a minor or major release, change `VERSION` in a pull request. Changing it to `0.7` starts at `v0.7.0`, and changing it to `1.0` starts at `v1.0.0`. The workflow rejects a new release series older than the highest stable tag. Rerunning publication for an already tagged commit reuses its release version.
-
-The workflow tags the tested commit, publishes the JAR, CLI archives, checksums, and reports to GitHub Releases, then deploys that same JAR to GitHub Packages. The Maven version drops the tag's leading `v`.
+MIT

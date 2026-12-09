@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 concurrency:
-  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'portable-jar-main-release' || format('portable-jar-ci-{0}', github.run_id) }}
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'hclconfig-main-release' || format('hclconfig-ci-{0}', github.run_id) }}
   queue: max
 
 permissions:
@@ -34,13 +34,12 @@ jobs:
         run: |
           tag="$(mise exec -- python .github/release-version.py "$GITHUB_SHA")"
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
-      - run: mise run package:ci
-        env:
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+      - run: mise run package
       - uses: actions/upload-artifact@v4
         with:
-          name: portable-library
-          path: java/build/
+          name: cli-archives
+          path: release/
+          if-no-files-found: error
           overwrite: true
 
   acceptance:
@@ -61,17 +60,9 @@ jobs:
           cache: false
       - uses: actions/download-artifact@v4
         with:
-          name: portable-library
-          path: java/build
-      - shell: pwsh
-        run: |
-          mise run test:jar | Tee-Object -FilePath timings.txt
-          exit $LASTEXITCODE
-      - uses: actions/upload-artifact@v4
-        with:
-          name: timings-${{ matrix.runner }}
-          path: timings.txt
-          overwrite: true
+          name: cli-archives
+          path: release
+      - run: mise run test:package
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -91,33 +82,10 @@ jobs:
           cache: false
       - uses: actions/download-artifact@v4
         with:
-          path: artifacts
-      - run: mise run release:assets
+          name: cli-archives
+          path: release
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.package.outputs.tag }}
         run: mise run release:github
-
-  maven:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [package, release]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: jdx/mise-action@v5
-        with:
-          install: false
-          cache: false
-      - name: Publish JAR to GitHub Packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.package.outputs.tag }}
-        run: mise run release:maven

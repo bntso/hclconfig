@@ -3,3 +3,4 @@ examples/basic/basic
 cmd/hclconfig/hclconfig
 *.exe
 /java/build/
+/release/

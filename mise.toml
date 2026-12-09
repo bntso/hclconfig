@@ -7,70 +7,20 @@ description = "Build the host hclconfig CLI"
 run = "go build -o ./cmd/hclconfig/ ./cmd/hclconfig"
 
 [tasks.package]
-description = "Build the portable Java JAR"
-run = "python java/build.py"
-
-[tasks.package.tools]
-java = "microsoft-17.0"
+description = "Build the six CLI release archives and checksums"
+run = "python scripts/package-cli.py build release"
 
 [tasks.test]
-description = "Run all Go and Java tests"
-depends = ["test:go", "test:java"]
+description = "Run the Go test suite"
+depends = ["test:go"]
 
 [tasks."test:go"]
 description = "Run the Go test suite"
 run = "go test ./..."
 
-[tasks."test:java"]
-description = "Build the JAR and run Java acceptance tests"
-depends = ["package"]
-depends_post = ["test:jar"]
-
-[tasks."test:jar"]
-description = "Run Java acceptance tests against the existing portable JAR"
-tools = { java = "microsoft-17.0" }
-run = "python java/test/acceptance.py java/build/hclconfig.jar"
-
-[tasks."package:ci"]
-description = "Build the portable JAR with the GitHub revision and record asset sizes"
-tools = { java = "microsoft-17.0" }
-run = '''
-#!/usr/bin/env bash
-set -euo pipefail
-version="${RELEASE_TAG:-$GITHUB_SHA}"
-if [[ -n "${RELEASE_TAG:-}" && ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "Expected a stable release tag such as v1.2.3" >&2
-  exit 1
-fi
-mkdir -p java/build
-python java/build.py --version "$version" | tee java/build/sizes.txt
-'''
-
-[tasks."release:assets"]
-description = "Prepare release archives, checksums, and test reports"
-run = '''
-#!/usr/bin/env bash
-set -euo pipefail
-mkdir -p release
-cp artifacts/portable-library/{hclconfig.jar,sizes.txt} release/
-stage="$(mktemp -d)"
-trap 'rm -rf "$stage"' EXIT
-for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64 windows-arm64; do
-  if [[ "$platform" == windows-* ]]; then
-    unzip -p release/hclconfig.jar "native/$platform/hclconfig.exe" > "$stage/hclconfig.exe"
-    python -m zipfile -c "release/hclconfig-$platform.zip" "$stage/hclconfig.exe"
-  else
-    unzip -p release/hclconfig.jar "native/$platform/hclconfig" > "$stage/hclconfig"
-    chmod +x "$stage/hclconfig"
-    tar -czf "release/hclconfig-$platform.tar.gz" -C "$stage" hclconfig
-  fi
-done
-for file in artifacts/timings-*/timings.txt; do
-  printf '%s\n' "$file"
-  cat "$file"
-done > release/timings.txt
-(cd release && sha256sum hclconfig* > SHA256SUMS)
-'''
+[tasks."test:package"]
+description = "Verify checksums and smoke-test the archive for the host platform"
+run = "python scripts/package-cli.py accept release"
 
 [tasks."release:github"]
 description = "Publish assets to GitHub Releases"
@@ -108,55 +58,4 @@ case "$draft" in
 esac
 gh release upload "$tag" release/* --repo "$GITHUB_REPOSITORY" --clobber
 gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
-'''
-
-[tasks."release:maven"]
-description = "Publish the portable JAR to GitHub Packages"
-tools = { gh = "2", java = "microsoft-17.0", maven = "3.9" }
-run = '''
-#!/usr/bin/env bash
-set -euo pipefail
-tag="${RELEASE_TAG:?Expected a release tag}"
-version="${tag#v}"
-repository="https://maven.pkg.github.com/${GITHUB_REPOSITORY,,}"
-jar_url="$repository/io/github/bntso/hclconfig/$version/hclconfig-$version.jar"
-stage="$(mktemp -d)"
-trap 'rm -rf "$stage"' EXIT
-jar="$stage/hclconfig.jar"
-gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern hclconfig.jar --output "$jar"
-
-fetch_maven_jar() {
-  curl --silent --show-error --location --user "$GITHUB_ACTOR:$GITHUB_TOKEN" \
-    --output "$stage/maven.jar" --write-out '%{http_code}' "$jar_url"
-}
-
-verify_maven_jar() {
-  if ! cmp -s "$jar" "$stage/maven.jar"; then
-    echo "Maven version $version contains a different JAR than release $tag" >&2
-    exit 1
-  fi
-  echo "Maven version $version already contains the release JAR"
-}
-
-status="$(fetch_maven_jar)"
-case "$status" in
-  200) verify_maven_jar; exit 0 ;;
-  404) ;;
-  *) echo "Could not check Maven version $version (HTTP $status)" >&2; exit 1 ;;
-esac
-
-if mvn --batch-mode --settings .github/maven-settings.xml org.apache.maven.plugins:maven-deploy-plugin:3.1.4:deploy-file \
-  -DrepositoryId=github -Durl="$repository" \
-  -DgroupId=io.github.bntso -DartifactId=hclconfig -Dversion="$version" \
-  -Dpackaging=jar -Dfile="$jar"; then
-  exit 0
-fi
-
-# The version may have been published between the lookup and the deploy.
-status="$(fetch_maven_jar)"
-if [[ "$status" != 200 ]]; then
-  echo "Deploy failed and Maven version $version could not be retrieved (HTTP $status)" >&2
-  exit 1
-fi
-verify_maven_jar
 '''

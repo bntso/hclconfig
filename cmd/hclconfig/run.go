@@ -8,88 +8,49 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/caster-zip/hclconfig"
+	"github.com/joho/godotenv"
 )
 
-func cmdRead(args []string) int {
-	f := newLauncherFlags("read")
-	if err := f.fs.Parse(args); err != nil {
-		return flagStatus(err)
-	}
-	if f.fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: hclconfig read [--resolve] [--format json|yaml|properties] <file>")
-		return 1
-	}
-
-	path := f.fs.Arg(0)
-	var out []byte
-	var err error
-	if f.resolve {
-		out, err = resolvedRead(f, path)
-	} else {
-		f.fs.Visit(func(fl *flag.Flag) {
-			if fl.Name != "format" && fl.Name != "resolve" {
-				err = fmt.Errorf("--%s requires --resolve", fl.Name)
-			}
-		})
-		if err == nil {
-			out, err = hclconfig.ExportFile(path, f.fs.Lookup("format").Value.String())
-		}
-	}
-	if err == nil {
-		_, err = os.Stdout.Write(out)
-	}
-	return commandStatus(err)
-}
-
-func resolvedRead(f *launcherFlags, path string) ([]byte, error) {
-	config, err := f.load(path, environment())
-	if err != nil {
-		return nil, err
-	}
-	snapshot, err := config.snapshot(context.Background())
-	if err != nil {
-		return nil, err
-	}
-	doc, err := config.resolve(snapshot)
-	if err != nil {
-		return nil, err
-	}
-	return doc.Encode(config.format)
-}
-
 func cmdRun(args []string) int {
-	f := newLauncherFlags("run")
-	if err := f.fs.Parse(args); err != nil {
+	fs := newLauncherFlags()
+	if err := fs.Parse(args); err != nil {
 		return flagStatus(err)
 	}
-	app := f.fs.Args()
+	app := fs.Args()
 	if len(app) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: hclconfig run [options] <executable> [arguments...]")
+		fs.Usage()
 		return 1
-	}
-	path := f.config
-	if path == "" {
-		name := filepath.Base(app[0])
-		if runtime.GOOS == "windows" && strings.EqualFold(filepath.Ext(name), ".exe") {
-			name = strings.TrimSuffix(name, filepath.Ext(name))
-		}
-		path = name + "config.hcl"
 	}
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
-	config, err := f.load(path, environment())
+	environ, err := launcherEnvironment()
+	if err != nil {
+		return commandStatus(err)
+	}
+	config, err := loadLauncher(fs, app[0], environ)
 	if err != nil {
 		return commandStatus(err)
 	}
 	return config.run(app, signals)
+}
+
+func launcherEnvironment() ([]string, error) {
+	values, err := godotenv.Read(".env")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("loading .env: %w", err)
+	}
+	shell := os.Environ()
+	environ := make([]string, 0, len(values)+len(shell))
+	for name, value := range values {
+		environ = append(environ, name+"="+value)
+	}
+	// Both launcher settings and exec.Cmd.Env use the last value for each name.
+	return append(environ, shell...), nil
 }
 
 func flagStatus(err error) int {
@@ -115,7 +76,7 @@ type snapshotResult struct {
 func (c *launchConfig) requestSnapshot(ctx context.Context) <-chan snapshotResult {
 	result := make(chan snapshotResult, 1)
 	go func() {
-		snapshot, err := c.snapshot(ctx)
+		snapshot, err := c.consul.snapshot(ctx)
 		result <- snapshotResult{snapshot, err}
 	}()
 	return result
@@ -125,30 +86,19 @@ func (c *launchConfig) run(app []string, signals <-chan os.Signal) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var initial snapshotResult
-	select {
-	case initial = <-c.requestSnapshot(ctx):
-	case sig := <-signals:
-		return signalStatus(sig)
-	}
-	if initial.err != nil {
-		return commandStatus(initial.err)
-	}
-
-	var output *generatedConfig
-	if c.delivery == "file" {
-		var err error
-		output, err = newGeneratedConfig(c.outputDir, c.output, c.format)
-		if err != nil {
-			return commandStatus(err)
+	if c.consul != nil {
+		select {
+		case initial = <-c.requestSnapshot(ctx):
+		case sig := <-signals:
+			return signalStatus(sig)
 		}
-		defer output.cleanup()
+		if initial.err != nil {
+			return commandStatus(initial.err)
+		}
 	}
 
-	candidate, err := c.prepare(app, output, initial.snapshot)
+	command, err := c.prepare(app, initial.snapshot)
 	if err != nil {
-		return commandStatus(err)
-	}
-	if err := candidate.install(output); err != nil {
 		return commandStatus(err)
 	}
 	select {
@@ -156,7 +106,7 @@ func (c *launchConfig) run(app []string, signals <-chan os.Signal) int {
 		return signalStatus(sig)
 	default:
 	}
-	current, err := startChild(candidate.command)
+	current, err := startChild(command)
 	if err != nil {
 		return commandStatus(err)
 	}
@@ -189,7 +139,7 @@ func (c *launchConfig) run(app []string, signals <-chan os.Signal) int {
 			if next == "" || next == generation {
 				continue
 			}
-			staged, err := c.prepare(app, output, result.snapshot)
+			replacement, err := c.prepare(app, result.snapshot)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "watch:", err)
 				continue
@@ -210,10 +160,7 @@ func (c *launchConfig) run(app []string, signals <-chan os.Signal) int {
 				return signalStatus(sig)
 			default:
 			}
-			if err := staged.install(output); err != nil {
-				return commandStatus(err)
-			}
-			current, err = startChild(staged.command)
+			current, err = startChild(replacement)
 			if err != nil {
 				return commandStatus(err)
 			}
@@ -222,82 +169,42 @@ func (c *launchConfig) run(app []string, signals <-chan os.Signal) int {
 	}
 }
 
-type launchCandidate struct {
-	command *exec.Cmd
-	staged  string
-}
-
-func (c *launchConfig) prepare(app []string, output *generatedConfig, snapshot consulSnapshot) (launchCandidate, error) {
-	var candidate launchCandidate
-	doc, err := c.resolve(snapshot)
+func (c *launchConfig) prepare(app []string, snapshot consulSnapshot) (*exec.Cmd, error) {
+	values, err := snapshot.environment(c.key)
 	if err != nil {
-		return candidate, err
+		return nil, err
 	}
-	env := make(map[string]string, len(c.environ))
-	for name, value := range c.environ {
+	cmd := exec.Command(app[0], app[1:]...)
+	if cmd.Err != nil {
+		return nil, cmd.Err
+	}
+	cmd.Env = make([]string, 0, len(c.environ)+len(c.selectors)+len(values)+1)
+	for _, entry := range c.environ {
+		name, _, _ := strings.Cut(entry, "=")
 		if !launcherCredential(name) {
-			env[name] = value
+			cmd.Env = append(cmd.Env, entry)
 		}
 	}
-	executable, err := exec.LookPath(app[0])
-	if err != nil {
-		return candidate, err
+	cmd.Env = append(cmd.Env, c.selectors...)
+	if c.consul != nil && c.key != "" {
+		cmd.Env = append(cmd.Env, "APP_SECRET="+c.key)
 	}
-	args := append([]string(nil), app[1:]...)
-	if output != nil {
-		data, err := doc.Encode(c.format)
-		if err != nil {
-			return candidate, err
+	for name, value := range values {
+		if !launcherCredential(name) {
+			cmd.Env = append(cmd.Env, name+"="+value)
 		}
-		if err := output.checkOwnership(); err != nil {
-			return candidate, err
-		}
-		candidate.staged, err = output.stage(data)
-		if err != nil {
-			return candidate, err
-		}
-		env["CONFIG_FILE"] = output.path
-		for i, arg := range args {
-			if arg == "{config}" {
-				args[i] = output.path
-			}
-		}
-	} else {
-		for name, value := range doc.Environment {
-			if launcherCredential(name) {
-				continue
-			}
-			if strings.ContainsRune(value, 0) {
-				return candidate, fmt.Errorf("environment value for %q contains NUL", name)
-			}
-			env[name] = value
-		}
-	}
-	cmd := exec.Command(executable, args...)
-	cmd.Args[0] = app[0]
-	cmd.Env = make([]string, 0, len(env))
-	for name, value := range env {
-		cmd.Env = append(cmd.Env, name+"="+value)
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	candidate.command = cmd
-	return candidate, nil
+	return cmd, nil
 }
 
 func launcherCredential(name string) bool {
 	switch strings.ToUpper(name) {
-	case "HCLCONFIG_KEY", "HCLCONFIG_KEY_FILE", "CONSUL_HTTP_TOKEN", "CONSUL_HTTP_TOKEN_FILE", "CONSUL_TOKEN", "CONSUL_TOKEN_FILE":
+	case "APP_SECRET_FILE", "HCLCONFIG_KEY", "HCLCONFIG_KEY_FILE", "CONSUL_HTTP_TOKEN", "CONSUL_HTTP_TOKEN_FILE", "CONSUL_TOKEN", "CONSUL_TOKEN_FILE":
 		return true
 	default:
 		return false
 	}
-}
-
-func (c launchCandidate) install(output *generatedConfig) error {
-	if output == nil {
-		return nil
-	}
-	return output.install(c.staged)
 }
 
 type runningChild struct {

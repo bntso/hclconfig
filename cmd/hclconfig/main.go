@@ -21,8 +21,6 @@ func main() {
 	}
 
 	switch os.Args[1] {
-	case "read":
-		os.Exit(cmdRead(os.Args[2:]))
 	case "run":
 		os.Exit(cmdRun(os.Args[2:]))
 	case "genkey":
@@ -48,8 +46,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, `Usage: hclconfig <command> [options]
 
 Commands:
-  run [options] <executable> [args...] Launch an app with resolved configuration
-  read [--resolve] [--format json|yaml|properties] <file> Export evaluated configuration (includes plaintext secrets)
+  run [options] -- <executable> [args...] Launch an app with the shell environment or Consul KV
   genkey                          Generate a new encryption key
   encrypt [options] <plaintext>   Encrypt a secret and output a CIPHER(...) snippet
   decrypt [options] <ciphertext>  Decrypt an encrypted value
